@@ -108,15 +108,15 @@ interface DoStuffContextValue {
 const DoStuffContext = createContext<DoStuffContextValue | null>(null);
 
 const TOAST_STYLE: Record<ToastKind, string> = {
-  success: "border-emerald-500/40 bg-card text-foreground",
-  error: "border-rose-500/50 bg-card text-foreground",
-  info: "border-border bg-card text-foreground",
+  success: "bg-emerald-600 text-white border-emerald-800",
+  error: "bg-rose-600 text-white border-rose-800",
+  info: "bg-sky-600 text-white border-sky-800",
 };
 
 const TOAST_ICON: Record<ToastKind, React.ReactNode> = {
-  success: <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />,
-  error: <AlertCircle size={16} className="text-rose-500 shrink-0 mt-0.5" />,
-  info: <Info size={16} className="text-primary shrink-0 mt-0.5" />,
+  success: <CheckCircle2 size={18} className="text-white shrink-0 mt-0.5" />,
+  error: <AlertCircle size={18} className="text-white shrink-0 mt-0.5" />,
+  info: <Info size={18} className="text-white shrink-0 mt-0.5" />,
 };
 
 interface UndoToast {
@@ -578,23 +578,23 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
         {toasts.length > 0 && (
           <div
             aria-live="polite"
-            className="fixed bottom-6 right-6 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-3rem)] pointer-events-none"
+            className="fixed top-20 right-4 sm:right-6 z-[60] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] sm:w-[calc(100vw-3rem)] pointer-events-none"
           >
             {toasts.map((toast) => (
               <div
                 key={toast.id}
                 role={toast.kind === "error" ? "alert" : "status"}
-                className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-xl text-sm ${TOAST_STYLE[toast.kind]}`}
+                className={`pointer-events-auto flex items-start gap-3 px-4 py-3.5 rounded-xl border-2 shadow-2xl text-sm font-semibold ${TOAST_STYLE[toast.kind]}`}
               >
                 {TOAST_ICON[toast.kind]}
                 <span className="flex-1 min-w-0 leading-snug">{toast.message}</span>
                 <button
                   type="button"
                   onClick={() => dismissToast(toast.id)}
-                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  className="text-white/80 hover:text-white shrink-0"
                   aria-label="Dismiss"
                 >
-                  <X size={15} />
+                  <X size={16} />
                 </button>
               </div>
             ))}
