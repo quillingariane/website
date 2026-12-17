@@ -54,32 +54,42 @@ export default function ItemAutocomplete({
       setError(null);
       try {
         const urls = [
-          `https://api.dofusdu.de/dofus3/v1/fr/items/equipment/search?query=${encodeURIComponent(q)}&limit=8`,
+            `https://api.dofusdu.de/dofus3/v1/fr/items/equipment/search?query=${encodeURIComponent(q)}&limit=8`,
         ];
         if (includeMounts) {
-          urls.push(
+            urls.push(
             `https://api.dofusdu.de/dofus3/v1/fr/mounts/search?query=${encodeURIComponent(q)}&limit=5`
-          );
+            );
         }
 
-        const payloads = await Promise.all(
-          urls.map(async (u) => {
+        const settled = await Promise.allSettled(
+            urls.map(async (u) => {
             const res = await fetch(u, { signal: controller.signal });
+            if (res.status === 404) return [] as DofusDudeResult[];
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return (await res.json()) as DofusDudeResult[];
-          })
+            })
         );
 
-        const combined = payloads.flat().slice(0, 10);
-        setResults(combined);
-        setOpen(true);
-      } catch (err) {
-        if ((err as Error).name !== "AbortError") {
-          setError("Recherche indisponible");
+        const combined = settled
+            .filter((r): r is PromiseFulfilledResult<DofusDudeResult[]> => r.status === "fulfilled")
+            .flatMap((r) => (Array.isArray(r.value) ? r.value : []))
+            .slice(0, 10);
+
+        if (combined.length === 0 && settled.every((r) => r.status === "rejected")) {
+            setError("Recherche indisponible");
+        } else {
+            setResults(combined);
+            setError(null);
         }
-      } finally {
+        setOpen(true);
+        } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+            setError("Recherche indisponible");
+        }
+        } finally {
         setLoading(false);
-      }
+        }
     }, 250);
 
     return () => {
