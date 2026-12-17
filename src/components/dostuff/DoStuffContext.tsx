@@ -119,6 +119,13 @@ const TOAST_ICON: Record<ToastKind, React.ReactNode> = {
   info: <Info size={16} className="text-primary shrink-0 mt-0.5" />,
 };
 
+interface UndoToast {
+  message: string;
+  restore: () => void;
+}
+
+type TimerMap = Map<string, ReturnType<typeof setTimeout>>;
+
 export function DoStuffProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -133,7 +140,7 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<ProfileV1>(createEmptyProfile);
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toastTimers = useRef>>(new Map());
+  const toastTimers = useRef<TimerMap>(new Map());
   const [undo, setUndo] = useState<UndoToast | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
