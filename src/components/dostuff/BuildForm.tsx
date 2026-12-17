@@ -8,10 +8,9 @@ import {
   DOFUS_CLASSES,
   ElementKey,
   SLOT_DEFS,
-  SlotItem,
   SlotKey,
 } from "@/lib/dostuff/constants";
-import type { BuildRecord } from "@/lib/dostuff/types";
+import type { SlotItem, BuildRecord } from "@/lib/dostuff/types";
 import { ElementMultiSelect } from "./Badges";
 import { useDoStuff } from "./DoStuffContext";
 import ItemAutocomplete from "./ItemAutocomplete";

@@ -17,14 +17,13 @@ import {
   ClassId,
   DOFUS_CLASSES,
   SLOT_DEFS,
-  SlotItem,
   SlotKey,
 } from "@/lib/dostuff/constants";
 import {
   countItemsInBuild,
   evaluateBuildItemStatus,
 } from "@/lib/dostuff/logic";
-import type { BuildRecord } from "@/lib/dostuff/types";
+import type { SlotItem, BuildRecord } from "@/lib/dostuff/types";
 import {
   ClassBadge,
   ElementBadge,
