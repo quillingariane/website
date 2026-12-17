@@ -1,109 +1,101 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import {
+  ArrowRight,
   Check,
   Copy,
   Download,
   ExternalLink,
-  Moon,
   Plus,
   Search,
   Trash2,
-  Sun,
   Upload,
-  Undo2,
-  X,
 } from "lucide-react";
-import HomeButton from "@/components/homeButton";
-import ItemAutocomplete from "@/components/dostuff/ItemAutocomplete";
 import {
-  BuildRecord,
-  createEmptyProfile,
-  getSlotMeta,
-  getSlotName,
-  normalizeItemName,
-  ProfileV1,
-  SLOT_DEFS,
-  SlotItem,
-  SlotKey,
-  Team,
-} from "@/lib/dostuff/types";
+  CLASS_BY_ID,
+  ClassId,
+  DOFUS_CLASSES,
+  DOFUS_ELEMENTS,
+  ElementKey,
+  LEVEL_BRACKETS,
+} from "@/lib/dostuff/constants";
+import {
+  countItemsInBuild,
+  getActiveBuildsForMember,
+  getNextBuildsForMember,
+  getNextTeamMilestone,
+} from "@/lib/dostuff/logic";
 import {
   downloadJsonFile,
   isValidBuildsCatalog,
   isValidProfile,
-  loadBuilds,
-  loadProfile,
-  saveBuilds,
-  saveProfile,
 } from "@/lib/dostuff/storage";
-
-type Tab = "teams" | "bank" | "builds" | "io";
-
-interface UndoToast {
-  message: string;
-  restore: () => void;
-}
+import {
+  createEmptyProfile,
+  getSlotName,
+  migrateProfile,
+  Team,
+} from "@/lib/dostuff/types";
+import {
+  ClassBadge,
+  ElementBadge,
+  ElementMultiSelect,
+} from "@/components/dostuff/Badges";
+import BuildForm from "@/components/dostuff/BuildForm";
+import { useDoStuff } from "@/components/dostuff/DoStuffContext";
+import ItemAutocomplete from "@/components/dostuff/ItemAutocomplete";
 
 export default function DoStuffPage() {
-  const [darkMode, setDarkMode] = useState(false);
-  const [hydrated, setHydrated] = useState(false);
-  const [tab, setTab] = useState<Tab>("teams");
+  const {
+    hydrated,
+    lang,
+    itemLang,
+    setItemLang,
+    t,
+    activeTab,
+    profile,
+    setProfile,
+    builds,
+    buildById,
+    analysis,
+    selectedTeamId,
+    setSelectedTeamId,
+    setStatusMsg,
+    showUndo,
+    dirty,
+    markExported,
+    adjustBank,
+    importBuildsList,
+    linkBuildToMember,
+    getBuildOwners,
+  } = useDoStuff();
 
-  const [profile, setProfile] = useState<ProfileV1>(createEmptyProfile);
-  const [builds, setBuilds] = useState<BuildRecord[]>([]);
-  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  // Team creation state
+  const [newTeamName, setNewTeamName] = useState("");
+  const [newMemberName, setNewMemberName] = useState("");
+  const [newMemberClass, setNewMemberClass] = useState<ClassId>("iop");
+  const [newMemberElements, setNewMemberElements] = useState<ElementKey[]>([]);
+
+  // Bank / Catalogue filters
+  const [bankFilter, setBankFilter] = useState<"all" | "missing" | "in-use" | "unused">("all");
   const [buildSearch, setBuildSearch] = useState("");
-  const [bankFilter, setBankFilter] = useState<"all" | "missing" | "unused">("all");
+  const [buildElementFilter, setBuildElementFilter] = useState<ElementKey | "all">("all");
+  const [buildClassFilter, setBuildClassFilter] = useState<ClassId | "all">("all");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [importMode, setImportMode] = useState<"merge" | "replace-source" | "replace-all">(
     "replace-source"
   );
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [undo, setUndo] = useState<UndoToast | null>(null);
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // New team / member form state
-  const [newTeamName, setNewTeamName] = useState("");
-  const [newMember, setNewMember] = useState({
-    name: "",
-    className: "Iop",
-    minLvl: 60,
-    maxLvl: 199,
-    spec: "Terre",
-  });
+  const selectedTeam: Team | undefined = profile.teams.find(
+    (team) => team.id === selectedTeamId
+  );
 
-  // Quick manual build state
-  const [manualTitle, setManualTitle] = useState("");
-  const [manualClass, setManualClass] = useState("Iop");
-  const [manualLevel, setManualLevel] = useState(110);
-  const [manualSlots, setManualSlots] = useState<Partial<Record<SlotKey, SlotItem>>>({});
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", darkMode);
-  }, [darkMode]);
-
-  useEffect(() => {
-    const p = loadProfile();
-    setProfile(p);
-    setSelectedTeamId(p.teams[0]?.id ?? null);
-    void loadBuilds().then((list) => {
-      setBuilds(list);
-      setHydrated(true);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    saveProfile(profile);
-  }, [profile, hydrated]);
-
-  const showUndo = (message: string, restore: () => void) => {
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    setUndo({ message, restore });
-    undoTimer.current = setTimeout(() => setUndo(null), 5000);
-  };
+  const teamMilestone = useMemo(() => {
+    if (!selectedTeam) return { level: null, memberCount: 0 };
+    return getNextTeamMilestone(selectedTeam, buildById);
+  }, [selectedTeam, buildById]);
 
   const copyName = (text: string, key: string) => {
     void navigator.clipboard.writeText(text);
@@ -111,95 +103,78 @@ export default function DoStuffPage() {
     setTimeout(() => setCopiedKey(null), 1200);
   };
 
-  // Compute all item usage across teams based on pinned builds + slotOverrides
-  const usageMap = useMemo(() => {
-    const counts = new Map<string, { name: string; count: number; iconUrl?: string }>();
-    const buildById = new Map(builds.map((b) => [b.id, b]));
-
-    for (const team of profile.teams) {
-      for (const m of team.members) {
-        const matchingPins = Object.entries(profile.pins).filter(([k]) =>
-          k.startsWith(`${team.id}:${m.id}:`)
-        );
-        for (const [key, buildId] of matchingPins) {
-          const build = buildById.get(buildId);
-          if (!build) continue;
-          const overrides = profile.slotOverrides[key] ?? {};
-          for (const { key: slotKey } of SLOT_DEFS) {
-            const meta = overrides[slotKey] ?? getSlotMeta(build.slots[slotKey]);
-            if (!meta?.name) continue;
-            const norm = normalizeItemName(meta.name);
-            const cur = counts.get(norm) ?? {
-              name: meta.name,
-              count: 0,
-              iconUrl: meta.iconUrl,
-            };
-            cur.count += 1;
-            if (!cur.iconUrl && meta.iconUrl) cur.iconUrl = meta.iconUrl;
-            counts.set(norm, cur);
-          }
-        }
-      }
-    }
-    return counts;
-  }, [profile.teams, profile.pins, profile.slotOverrides, builds]);
-
+  // --- Bank Rows ---
   const bankRows = useMemo(() => {
     const allKeys = new Set<string>([
       ...Object.keys(profile.bank.items),
-      ...Array.from(usageMap.keys()),
+      ...Array.from(analysis.usageMap.keys()),
     ]);
     return Array.from(allKeys)
       .map((norm) => {
         const owned = profile.bank.items[norm];
-        const used = usageMap.get(norm);
+        const usage = analysis.usageMap.get(norm);
         const qty = owned?.qty ?? 0;
-        const need = used?.count ?? 0;
+        const need = usage?.total ?? 0;
+        const state: "missing" | "in-use" | "unused" =
+          need > qty ? "missing" : need > 0 ? "in-use" : "unused";
         return {
           norm,
-          name: used?.name ?? norm,
-          iconUrl: owned?.iconUrl ?? used?.iconUrl,
+          displayName: owned?.displayName ?? usage?.displayName ?? norm,
+          ankamaId: owned?.ankamaId ?? usage?.ankamaId,
+          iconUrl: owned?.iconUrl ?? usage?.iconUrl,
           qty,
           need,
-          state: need > qty ? "missing" : need === 0 && qty > 0 ? "unused" : "ok",
+          free: Math.max(0, qty - need),
+          owners: usage?.owners ?? [],
+          state,
         };
       })
-      .filter((row) => (bankFilter === "all" ? true : row.state === bankFilter))
-      .sort((a, b) => a.name.localeCompare(b.name, "fr"));
-  }, [profile.bank.items, usageMap, bankFilter]);
+      .filter((r) => (bankFilter === "all" ? r.qty > 0 || r.need > 0 : r.state === bankFilter))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, lang));
+  }, [profile.bank.items, analysis.usageMap, bankFilter, lang]);
 
+  // --- Filtered Catalogue Builds ---
   const filteredBuilds = useMemo(() => {
     const q = buildSearch.trim().toLowerCase();
-    if (!q) return builds.slice(0, 60);
     return builds
       .filter((b) => {
-        const haystack = [
+        if (buildClassFilter !== "all" && b.classId !== buildClassFilter) return false;
+        if (buildElementFilter !== "all") {
+          if (buildElementFilter === "multi") {
+            if (!b.elements.includes("multi") && b.elements.length < 2) return false;
+          } else if (!b.elements.includes(buildElementFilter)) {
+            return false;
+          }
+        }
+        if (!q) return true;
+        const hay = [
           b.title,
           b.className,
+          CLASS_BY_ID[b.classId]?.fr,
+          CLASS_BY_ID[b.classId]?.en,
           b.mode,
           String(b.level),
-          ...(b.elements ?? []),
+          ...b.elements,
           ...Object.values(b.slots).map((s) => getSlotName(s)),
         ]
           .filter(Boolean)
           .join(" ")
           .toLowerCase();
-        return haystack.includes(q);
+        return hay.includes(q);
       })
-      .slice(0, 60);
-  }, [builds, buildSearch]);
+      .slice(0, 80);
+  }, [builds, buildSearch, buildClassFilter, buildElementFilter]);
 
-  const selectedTeam: Team | undefined = profile.teams.find((t) => t.id === selectedTeamId);
-  const dirty =
-    hydrated &&
-    profile.lastExportedAt !== null &&
-    profile.exportedAt > (profile.lastExportedAt ?? "");
-
-  // --- Handlers ---
+  // --- Team Actions ---
   const addTeam = () => {
     const name = newTeamName.trim();
     if (!name) return;
-    const team: Team = { id: crypto.randomUUID(), name, members: [] };
+    const team: Team = {
+      id: crypto.randomUUID(),
+      name,
+      currentLevel: 110,
+      members: [],
+    };
     setProfile((p) => ({ ...p, teams: [...p.teams, team] }));
     setSelectedTeamId(team.id);
     setNewTeamName("");
@@ -207,80 +182,91 @@ export default function DoStuffPage() {
 
   const deleteTeam = (teamId: string) => {
     const prev = profile;
-    const target = prev.teams.find((t) => t.id === teamId);
+    const target = prev.teams.find((x) => x.id === teamId);
     if (!target) return;
-    setProfile((p) => ({
-      ...p,
-      teams: p.teams.filter((t) => t.id !== teamId),
-    }));
-    if (selectedTeamId === teamId) setSelectedTeamId(null);
-    showUndo(`Équipe « ${target.name} » supprimée (items gardés en banque)`, () =>
-      setProfile(prev)
-    );
+    setProfile((p) => ({ ...p, teams: p.teams.filter((x) => x.id !== teamId) }));
+    if (selectedTeamId === teamId) {
+      const fallback = prev.teams.find((x) => x.id !== teamId)?.id ?? null;
+      setSelectedTeamId(fallback);
+    }
+    showUndo(`${t.teams.teamDeleted} (${target.name})`, () => setProfile(prev));
   };
 
   const addMember = () => {
-    if (!selectedTeam || !newMember.name.trim()) return;
+    if (!selectedTeam || !newMemberName.trim()) return;
     setProfile((p) => ({
       ...p,
-      teams: p.teams.map((t) =>
-        t.id === selectedTeam.id
-          ? {
-              ...t,
+      teams: p.teams.map((team) =>
+        team.id !== selectedTeam.id
+          ? team
+          : {
+              ...team,
               members: [
-                ...t.members,
-                { id: crypto.randomUUID(), ...newMember, name: newMember.name.trim() },
+                ...team.members,
+                {
+                  id: crypto.randomUUID(),
+                  name: newMemberName.trim(),
+                  classId: newMemberClass,
+                  elements: newMemberElements,
+                  buildIds: [],
+                  disabledBuildIds: [],
+                },
               ],
             }
-          : t
       ),
     }));
-    setNewMember((m) => ({ ...m, name: "" }));
+    // Auto-clear all fields on Add
+    setNewMemberName("");
+    setNewMemberClass("iop");
+    setNewMemberElements([]);
   };
 
-  const adjustBank = (norm: string, delta: number, iconUrl?: string) => {
-    const prev = profile.bank.items;
-    const cur = prev[norm]?.qty ?? 0;
-    const nextQty = Math.max(0, cur + delta);
-    setProfile((p) => {
-      const items = { ...p.bank.items };
-      if (nextQty === 0) delete items[norm];
-      else items[norm] = { qty: nextQty, iconUrl: iconUrl ?? items[norm]?.iconUrl };
-      return { ...p, bank: { items } };
-    });
-    if (delta < 0) {
-      showUndo(`Banque mise à jour (${norm})`, () =>
-        setProfile((p) => ({ ...p, bank: { items: prev } }))
-      );
-    }
+  const setTeamLevel = (teamId: string, level: number) => {
+    const clamped = Math.min(200, Math.max(1, level));
+    setProfile((p) => ({
+      ...p,
+      teams: p.teams.map((team) =>
+        team.id === teamId ? { ...team, currentLevel: clamped } : team
+      ),
+    }));
   };
 
+  const removeMember = (teamId: string, memberId: string) => {
+    const prev = profile;
+    setProfile((p) => ({
+      ...p,
+      teams: p.teams.map((team) =>
+        team.id !== teamId
+          ? team
+          : { ...team, members: team.members.filter((m) => m.id !== memberId) }
+      ),
+    }));
+    showUndo(t.teams.memberDeleted, () => setProfile(prev));
+  };
+
+  // --- Import / Export ---
   const handleExportProfile = () => {
-    const stamped: ProfileV1 = {
-      ...profile,
-      exportedAt: new Date().toISOString(),
-      lastExportedAt: new Date().toISOString(),
-    };
-    setProfile(stamped);
+    const stamped = markExported();
     const date = new Date().toISOString().slice(0, 10);
     downloadJsonFile(`dofstuff-profile-${date}.json`, stamped);
-    setStatusMsg("Profil exporté.");
+    setStatusMsg(t.io.exported);
   };
 
   const handleImportProfile = async (file: File) => {
     try {
       const data: unknown = JSON.parse(await file.text());
       if (!isValidProfile(data)) {
-        setStatusMsg("Fichier invalide : dofstuff-profile v1 attendu.");
+        setStatusMsg(t.io.invalidProfile);
         return;
       }
       const prev = profile;
-      setProfile(data);
-      setSelectedTeamId(data.teams[0]?.id ?? null);
-      setStatusMsg(`Profil importé (${data.teams.length} équipe(s)).`);
-      showUndo("Profil importé", () => setProfile(prev));
+      const migrated = migrateProfile(data);
+      setProfile(migrated);
+      setSelectedTeamId(migrated.teams[0]?.id ?? null);
+      setStatusMsg(`${t.io.profileImported} (${migrated.teams.length})`);
+      showUndo(t.io.profileImported, () => setProfile(prev));
     } catch {
-      setStatusMsg("Impossible de lire le JSON du profil.");
+      setStatusMsg(t.io.readError);
     }
   };
 
@@ -288,470 +274,712 @@ export default function DoStuffPage() {
     try {
       const data: unknown = JSON.parse(await file.text());
       if (!isValidBuildsCatalog(data)) {
-        setStatusMsg("Fichier invalide : dofstuff-builds v1 attendu.");
+        setStatusMsg(t.io.invalidBuilds);
         return;
       }
-      const next = await saveBuilds(data.builds, importMode, data.source);
-      setBuilds(next);
-      setStatusMsg(
-        `Catalogue importé (${data.builds.length} builds, total en base : ${next.length}).`
-      );
+      const next = await importBuildsList(data.builds, importMode, data.source);
+      setStatusMsg(`${t.io.buildsImported} (${data.builds.length} / total: ${next.length})`);
     } catch {
-      setStatusMsg("Impossible de lire le JSON des builds.");
+      setStatusMsg(t.io.readError);
     }
   };
 
-  const saveManualBuild = async () => {
-    if (!manualTitle.trim() || Object.keys(manualSlots).length === 0) {
-      setStatusMsg("Ajoutez un titre et au moins un item.");
-      return;
-    }
-    const record: BuildRecord = {
-      id: `manual:${Date.now()}`,
-      source: "manual",
-      title: manualTitle.trim(),
-      mode: "PvM",
-      level: manualLevel,
-      className: manualClass,
-      slots: manualSlots,
-    };
-    const next = await saveBuilds([record], "merge");
-    setBuilds(next);
-    setManualTitle("");
-    setManualSlots({});
-    setStatusMsg(`Build « ${record.title} » enregistré.`);
-  };
+  if (!hydrated) {
+    return (
+      <div className="p-8 text-center text-sm text-muted-foreground">
+        Loading...
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen font-sans bg-background selection:bg-primary selection:text-white">
-      {/* --- Navigation (matches PortfolioView) --- */}
-      <nav className="sticky top-0 z-50 w-full backdrop-blur-md border-b border-border bg-background/80">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
-          <div className="font-bold text-xl flex items-center gap-2 text-primary">
-            <HomeButton />
-            <span>DoStuff</span>
-          </div>
-
-          <div className="flex items-center gap-2 md:gap-4 text-sm font-medium">
-            {(
-              [
-                ["teams", "Équipes"],
-                ["bank", "Banque"],
-                ["builds", "Catalogue"],
-                ["io", dirty ? "Import / Export •" : "Import / Export"],
-              ] as [Tab, string][]
-            ).map(([id, label]) => (
+    <>
+      {/* ==================== TEAMS TAB ==================== */}
+      {activeTab === "teams" && (
+        <div className="grid md:grid-cols-3 gap-6">
+          <aside className="p-5 rounded-2xl border border-border bg-card space-y-4 h-fit">
+            <h2 className="font-bold text-lg">{t.teams.heading}</h2>
+            <div className="flex gap-2">
+              <input
+                value={newTeamName}
+                onChange={(e) => setNewTeamName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addTeam()}
+                placeholder={t.teams.newTeamPlaceholder}
+                className="flex-1 px-3 py-2 rounded-xl border border-border bg-background text-sm"
+              />
               <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  tab === id
-                    ? "bg-primary text-primary-foreground"
-                    : "hover:bg-muted text-foreground"
-                }`}
+                type="button"
+                onClick={addTeam}
+                className="px-3 py-2 rounded-xl bg-primary text-primary-foreground hover:opacity-90"
+                aria-label={t.common.add}
               >
-                {label}
+                <Plus size={18} />
               </button>
-            ))}
+            </div>
 
-            <button
-              onClick={() => setDarkMode(!darkMode)}
-              className="p-2 rounded-full hover:bg-muted text-foreground transition-colors"
-              aria-label="Toggle Theme"
-            >
-              {darkMode ? <Sun size={20} /> : <Moon size={20} />}
-            </button>
-          </div>
-        </div>
-      </nav>
-
-      <main className="max-w-6xl mx-auto px-4 py-10 space-y-6">
-        {statusMsg && (
-          <div className="flex items-center justify-between px-4 py-2.5 rounded-xl border border-border bg-card text-sm">
-            <span>{statusMsg}</span>
-            <button onClick={() => setStatusMsg(null)} className="text-muted-foreground hover:text-foreground">
-              <X size={16} />
-            </button>
-          </div>
-        )}
-
-        {/* --- TEAMS TAB --- */}
-        {tab === "teams" && (
-          <div className="grid md:grid-cols-3 gap-6">
-            <aside className="p-5 rounded-2xl border border-border bg-card space-y-4 h-fit">
-              <h2 className="font-bold text-lg">Équipes</h2>
-              <div className="flex gap-2">
-                <input
-                  value={newTeamName}
-                  onChange={(e) => setNewTeamName(e.target.value)}
-                  placeholder="Nom de l'équipe..."
-                  className="flex-1 px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                />
-                <button
-                  onClick={addTeam}
-                  className="px-3 py-2 rounded-xl bg-primary text-primary-foreground hover:opacity-90"
-                >
-                  <Plus size={18} />
-                </button>
-              </div>
-              <div className="space-y-2">
-                {profile.teams.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">
-                    Aucune équipe. Créez-en une ou importez un profil JSON.
-                  </p>
-                ) : (
-                  profile.teams.map((t) => (
-                    <div
-                      key={t.id}
-                      className={`flex items-center justify-between px-3 py-2 rounded-xl border cursor-pointer transition-colors ${
-                        selectedTeamId === t.id
-                          ? "border-primary bg-muted"
-                          : "border-border hover:bg-muted/50"
-                      }`}
-                      onClick={() => setSelectedTeamId(t.id)}
-                    >
-                      <span className="font-medium text-sm truncate">
-                        {t.name} ({t.members.length})
-                      </span>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteTeam(t.id);
-                        }}
-                        className="text-muted-foreground hover:text-primary"
-                        aria-label="Supprimer"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </aside>
-
-            <section className="md:col-span-2 p-5 rounded-2xl border border-border bg-card space-y-5">
-              {!selectedTeam ? (
-                <p className="text-sm text-muted-foreground">
-                  Sélectionnez ou créez une équipe pour gérer vos personnages.
-                </p>
+            <div className="space-y-2">
+              {profile.teams.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{t.teams.emptyTeams}</p>
               ) : (
-                <>
-                  <h2 className="font-bold text-xl">{selectedTeam.name}</h2>
-                  <div className="grid sm:grid-cols-5 gap-2">
-                    <input
-                      value={newMember.name}
-                      onChange={(e) => setNewMember({ ...newMember, name: e.target.value })}
-                      placeholder="Pseudo"
-                      className="sm:col-span-2 px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                    />
-                    <input
-                      value={newMember.className}
-                      onChange={(e) => setNewMember({ ...newMember, className: e.target.value })}
-                      placeholder="Classe"
-                      className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                    />
-                    <input
-                      value={newMember.spec}
-                      onChange={(e) => setNewMember({ ...newMember, spec: e.target.value })}
-                      placeholder="Voie (Feu...)"
-                      className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                    />
-                    <button
-                      onClick={addMember}
-                      className="px-3 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
-                    >
-                      Ajouter
-                    </button>
-                  </div>
-
-                  <div className="space-y-2">
-                    {selectedTeam.members.map((m) => (
-                      <div
-                        key={m.id}
-                        className="flex items-center justify-between p-3 rounded-xl border border-border bg-background"
-                      >
-                        <div>
-                          <div className="font-medium text-sm">{m.name}</div>
-                          <div className="text-xs text-muted-foreground">
-                            {m.className} · {m.spec} · Niv. {m.minLvl}–{m.maxLvl}
-                          </div>
-                        </div>
-                        <button
-                          onClick={() =>
-                            setProfile((p) => ({
-                              ...p,
-                              teams: p.teams.map((t) =>
-                                t.id === selectedTeam.id
-                                  ? { ...t, members: t.members.filter((x) => x.id !== m.id) }
-                                  : t
-                              ),
-                            }))
-                          }
-                          className="text-muted-foreground hover:text-primary"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </section>
-          </div>
-        )}
-
-        {/* --- BANK TAB --- */}
-        {tab === "bank" && (
-          <section className="p-5 rounded-2xl border border-border bg-card space-y-5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <h2 className="font-bold text-xl">Banque</h2>
-              <div className="flex gap-2 text-sm">
-                {(["all", "missing", "unused"] as const).map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setBankFilter(f)}
-                    className={`px-3 py-1.5 rounded-lg border transition-colors ${
-                      bankFilter === f
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border hover:bg-muted"
+                profile.teams.map((team) => (
+                  <div
+                    key={team.id}
+                    onClick={() => setSelectedTeamId(team.id)}
+                    className={`flex items-center justify-between px-3 py-2.5 rounded-xl border cursor-pointer transition-colors ${
+                      selectedTeamId === team.id
+                        ? "border-primary bg-muted"
+                        : "border-border hover:bg-muted/50"
                     }`}
                   >
-                    {f === "all" ? "Tout" : f === "missing" ? "Manquants" : "Inutilisés"}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="max-w-md">
-              <ItemAutocomplete
-                includeMounts
-                placeholder="Ajouter un item possédé en banque..."
-                onSelect={(item) =>
-                  adjustBank(normalizeItemName(item.name), 1, item.iconUrl)
-                }
-              />
-            </div>
-
-            <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
-              {bankRows.length === 0 ? (
-                <div className="p-6 text-sm text-muted-foreground text-center">
-                  Aucun item dans cette vue.
-                </div>
-              ) : (
-                bankRows.map((row) => (
-                  <div
-                    key={row.norm}
-                    className="flex items-center justify-between gap-3 px-4 py-2.5 bg-background text-sm"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {row.iconUrl && (
-                        <img src={row.iconUrl} alt="" className="w-7 h-7 object-contain" />
-                      )}
-                      <span className="truncate font-medium">{row.name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {row.need} utilisé(s)
-                      </span>
+                    <div className="min-w-0">
+                      <div className="font-medium text-sm truncate">{team.name}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {t.common.level} {team.currentLevel} · {team.members.length}
+                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => copyName(row.name, row.norm)}
-                        className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground"
-                        title="Copier le nom exact pour l'HDV"
-                      >
-                        {copiedKey === row.norm ? <Check size={15} /> : <Copy size={15} />}
-                      </button>
-                      <button
-                        onClick={() => adjustBank(row.norm, -1)}
-                        className="px-2 py-0.5 rounded-lg border border-border hover:bg-muted"
-                      >
-                        −
-                      </button>
-                      <span className="w-6 text-center font-semibold">{row.qty}</span>
-                      <button
-                        onClick={() => adjustBank(row.norm, 1, row.iconUrl)}
-                        className="px-2 py-0.5 rounded-lg border border-border hover:bg-muted"
-                      >
-                        +
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteTeam(team.id);
+                      }}
+                      className="text-muted-foreground hover:text-primary shrink-0"
+                      aria-label={t.common.delete}
+                    >
+                      <Trash2 size={15} />
+                    </button>
                   </div>
                 ))
               )}
             </div>
-          </section>
-        )}
+          </aside>
 
-        {/* --- BUILDS TAB --- */}
-        {tab === "builds" && (
-          <div className="space-y-6">
-            <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
-              <h2 className="font-bold text-lg">Créer un build rapide (DofusDude FR)</h2>
-              <div className="grid sm:grid-cols-3 gap-3">
-                <input
-                  value={manualTitle}
-                  onChange={(e) => setManualTitle(e.target.value)}
-                  placeholder="Titre du build"
-                  className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                />
-                <input
-                  value={manualClass}
-                  onChange={(e) => setManualClass(e.target.value)}
-                  placeholder="Classe"
-                  className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                />
-                <input
-                  type="number"
-                  value={manualLevel}
-                  onChange={(e) => setManualLevel(Number(e.target.value))}
-                  min={1}
-                  max={200}
-                  className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
-                />
-              </div>
+          <section className="md:col-span-2 p-5 rounded-2xl border border-border bg-card space-y-6">
+            {!selectedTeam ? (
+              <p className="text-sm text-muted-foreground">{t.teams.selectTeam}</p>
+            ) : (
+              <>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <h2 className="font-bold text-xl">{selectedTeam.name}</h2>
+                  {teamMilestone.level !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => setTeamLevel(selectedTeam.id, teamMilestone.level!)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-primary/40 bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors"
+                    >
+                      {t.teams.nextBuild}: {t.common.level} {teamMilestone.level} (
+                      {teamMilestone.memberCount}) <ArrowRight size={13} />
+                    </button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {t.teams.noNextBuild}
+                    </span>
+                  )}
+                </div>
 
-              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {SLOT_DEFS.slice(0, 8).map((slot) => (
-                  <div key={slot.key} className="space-y-1">
-                    <label className="text-xs text-muted-foreground">{slot.label}</label>
-                    <ItemAutocomplete
-                      includeMounts={slot.kind === "mountOrPet"}
-                      placeholder={manualSlots[slot.key]?.name ?? slot.label}
-                      onSelect={(item) =>
-                        setManualSlots((s) => ({ ...s, [slot.key]: item }))
-                      }
-                    />
+                {/* Team level slider */}
+                <div className="p-4 rounded-xl border border-border bg-background space-y-3">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="font-medium">{t.teams.teamLevel}</span>
+                    <span className="font-bold text-primary text-base">
+                      {t.common.level} {selectedTeam.currentLevel}
+                    </span>
                   </div>
-                ))}
-              </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={200}
+                    value={selectedTeam.currentLevel}
+                    onChange={(e) => setTeamLevel(selectedTeam.id, Number(e.target.value))}
+                    className="w-full accent-primary cursor-pointer"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {LEVEL_BRACKETS.map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => setTeamLevel(selectedTeam.id, lvl)}
+                        className={`px-2.5 py-1 rounded-lg text-xs border transition-colors ${
+                          selectedTeam.currentLevel === lvl
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border hover:bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
+                {/* Add character form */}
+                <div className="p-4 rounded-xl border border-border bg-background space-y-3">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t.teams.addChar}
+                  </div>
+                  <div className="grid sm:grid-cols-3 gap-2.5">
+                    <input
+                      value={newMemberName}
+                      onChange={(e) => setNewMemberName(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && addMember()}
+                      placeholder={t.teams.charNamePlaceholder}
+                      className="px-3 py-2 rounded-xl border border-border bg-card text-sm"
+                    />
+                    <select
+                      value={newMemberClass}
+                      onChange={(e) => setNewMemberClass(e.target.value as ClassId)}
+                      className="px-3 py-2 rounded-xl border border-border bg-card text-sm"
+                    >
+                      {DOFUS_CLASSES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {lang === "fr" ? c.fr : c.en}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={addMember}
+                      className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90"
+                    >
+                      {t.common.add}
+                    </button>
+                  </div>
+                  <ElementMultiSelect
+                    value={newMemberElements}
+                    onChange={setNewMemberElements}
+                    lang={lang}
+                  />
+                </div>
+
+                {/* Character cards */}
+                <div className="space-y-3">
+                  {selectedTeam.members.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">{t.teams.noMembers}</p>
+                  ) : (
+                    selectedTeam.members.map((m) => {
+                      const activeBuilds = getActiveBuildsForMember(
+                        m,
+                        buildById,
+                        selectedTeam.currentLevel
+                      );
+                      const next = getNextBuildsForMember(
+                        m,
+                        buildById,
+                        selectedTeam.currentLevel
+                      );
+                      return (
+                        <div
+                          key={m.id}
+                          className="p-4 rounded-xl border border-border bg-background space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                href={`/dostuff/team/${selectedTeam.id}/character/${m.id}`}
+                                className="font-bold text-base hover:text-primary transition-colors"
+                              >
+                                {m.name}
+                              </Link>
+                              <ClassBadge classId={m.classId} lang={lang} />
+                              {m.elements.map((el) => (
+                                <ElementBadge key={el} element={el} lang={lang} />
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <Link
+                                href={`/dostuff/team/${selectedTeam.id}/character/${m.id}`}
+                                className="px-3 py-1.5 rounded-lg border border-border hover:bg-muted text-xs font-medium inline-flex items-center gap-1"
+                              >
+                                {t.teams.openChar} ({m.buildIds.length})
+                                <ArrowRight size={13} />
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => removeMember(selectedTeam.id, m.id)}
+                                className="p-1.5 text-muted-foreground hover:text-primary"
+                                aria-label={t.common.delete}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 text-xs">
+                            <div className="text-muted-foreground font-medium">
+                              {t.teams.activeAtLvl} {selectedTeam.currentLevel}:
+                            </div>
+                            {activeBuilds.length === 0 ? (
+                              <div className="text-muted-foreground italic">
+                                {t.teams.noActiveBuild}
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap gap-2">
+                                {activeBuilds.map((b) => {
+                                  const items = Array.from(countItemsInBuild(b).values());
+                                  const missing = items.filter(({ item }) => {
+                                    const owned = analysis.getBankEntry(item)?.qty ?? 0;
+                                    const used =
+                                      analysis.usageMap.get(
+                                        analysis.getBankKeyForItem(item)
+                                      )?.total ?? 0;
+                                    return owned < used;
+                                  }).length;
+                                  return (
+                                    <Link
+                                      key={b.id}
+                                      href={`/dostuff/build/${encodeURIComponent(b.id)}`}
+                                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-card hover:border-primary transition-colors"
+                                    >
+                                      <span className="font-semibold">{b.title}</span>
+                                      <span className="text-muted-foreground">
+                                        {t.common.level} {b.level}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-semibold ${
+                                          missing === 0
+                                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                            : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                        }`}
+                                      >
+                                        {missing === 0
+                                          ? "OK"
+                                          : `${missing} ${t.character.missingCount}`}
+                                      </span>
+                                    </Link>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {next.level !== null && (
+                              <div className="pt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
+                                <span>
+                                  {t.teams.nextBuild}:{" "}
+                                  <strong className="text-foreground">
+                                    {t.common.level} {next.level}
+                                  </strong>
+                                </span>
+                                {next.builds.map((nb) => (
+                                  <Link
+                                    key={nb.id}
+                                    href={`/dostuff/build/${encodeURIComponent(nb.id)}`}
+                                    className="underline hover:text-primary"
+                                  >
+                                    {nb.title}
+                                  </Link>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={() => setTeamLevel(selectedTeam.id, next.level!)}
+                                  className="text-primary hover:underline font-medium"
+                                >
+                                  ({t.teams.jumpTo} {next.level})
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* ==================== BANK TAB ==================== */}
+      {activeTab === "bank" && (
+        <section className="p-5 rounded-2xl border border-border bg-card space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <h2 className="font-bold text-xl">{t.bank.heading}</h2>
+
+            <div className="flex flex-wrap gap-2 text-xs">
+              {(["all", "missing", "in-use", "unused"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setBankFilter(f)}
+                  className={`px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+                    bankFilter === f
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border hover:bg-muted"
+                  }`}
+                >
+                  {f === "all"
+                    ? t.bank.all
+                    : f === "missing"
+                    ? t.bank.missing
+                    : f === "in-use"
+                    ? t.bank.inUse
+                    : t.bank.unused}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex-1 max-w-md">
+              <ItemAutocomplete
+                placeholder={t.bank.addPlaceholder}
+                onSelect={(item) => adjustBank(item, 1)}
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-xs">
               <button
-                onClick={() => void saveManualBuild()}
-                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
+                type="button"
+                onClick={() =>
+                  setProfile((p) => ({
+                    ...p,
+                    settings: {
+                      ...p.settings,
+                      shareWithinCharacter: !p.settings.shareWithinCharacter,
+                    },
+                  }))
+                }
+                className="px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted"
               >
-                Enregistrer le build
+                {profile.settings.shareWithinCharacter
+                  ? t.bank.shareSameChar
+                  : t.bank.sumAllBuilds}
               </button>
-            </section>
+              <button
+                type="button"
+                onClick={() =>
+                  setProfile((p) => ({
+                    ...p,
+                    settings: {
+                      ...p.settings,
+                      bankScope: p.settings.bankScope === "all" ? "selected" : "all",
+                    },
+                  }))
+                }
+                className="px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted"
+              >
+                {profile.settings.bankScope === "all"
+                  ? t.bank.scopeAll
+                  : `${t.bank.scopeSelected}${selectedTeam ? ` (${selectedTeam.name})` : ""}`}
+              </button>
+            </div>
+          </div>
 
-            <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <h2 className="font-bold text-lg">Catalogue ({builds.length})</h2>
-                <div className="relative w-full sm:w-72">
+          <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
+            {bankRows.length === 0 ? (
+              <div className="p-6 text-sm text-muted-foreground text-center">
+                {t.bank.empty}
+              </div>
+            ) : (
+              bankRows.map((row) => (
+                <div
+                  key={row.norm}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-background text-sm"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {row.iconUrl && (
+                      <img src={row.iconUrl} alt="" className="w-7 h-7 object-contain shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold truncate">{row.displayName}</span>
+                        <span
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                            row.state === "missing"
+                              ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                              : row.state === "in-use"
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          }`}
+                        >
+                          {row.state === "missing"
+                            ? `${row.need - row.qty} ${t.bank.missingLabel}`
+                            : row.state === "in-use"
+                            ? `${row.need}/${row.qty} ${t.bank.usedLabel}${
+                                row.free > 0 ? ` · ${row.free} ${t.bank.freeLabel}` : ""
+                              }`
+                            : `${row.qty} ${t.bank.freeLabel}`}
+                        </span>
+                      </div>
+                      {row.owners.length > 0 && (
+                        <div className="text-xs text-muted-foreground mt-0.5">
+                          {t.bank.usedBy}:{" "}
+                          {row.owners
+                            .map((o) => `${o.teamName} / ${o.memberName} (x${o.count})`)
+                            .join(", ")}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => copyName(row.displayName, row.norm)}
+                      className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground"
+                      title={t.common.copy}
+                    >
+                      {copiedKey === row.norm ? <Check size={15} /> : <Copy size={15} />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        adjustBank(
+                          {
+                            name: row.displayName,
+                            ankamaId: row.ankamaId,
+                            iconUrl: row.iconUrl,
+                          },
+                          -1
+                        )
+                      }
+                      className="px-2.5 py-0.5 rounded-lg border border-border hover:bg-muted"
+                    >
+                      −
+                    </button>
+                    <span className="w-6 text-center font-semibold">{row.qty}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        adjustBank(
+                          {
+                            name: row.displayName,
+                            ankamaId: row.ankamaId,
+                            iconUrl: row.iconUrl,
+                          },
+                          1
+                        )
+                      }
+                      className="px-2.5 py-0.5 rounded-lg border border-border hover:bg-muted"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ==================== CATALOGUE TAB ==================== */}
+      {activeTab === "builds" && (
+        <div className="space-y-6">
+          <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
+            <h2 className="font-bold text-lg">{t.catalogue.createTitle}</h2>
+            <BuildForm />
+          </section>
+
+          <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <h2 className="font-bold text-lg">
+                {t.catalogue.heading} ({builds.length})
+              </h2>
+
+              <div className="flex flex-wrap gap-2">
+                <div className="relative">
                   <Search
-                    size={16}
+                    size={15}
                     className="absolute left-3 top-2.5 text-muted-foreground"
                   />
                   <input
                     value={buildSearch}
                     onChange={(e) => setBuildSearch(e.target.value)}
-                    placeholder="Filtrer (classe, niveau, item)..."
-                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-border bg-background text-sm"
+                    placeholder={t.catalogue.searchPlaceholder}
+                    className="pl-9 pr-3 py-2 rounded-xl border border-border bg-background text-sm w-56"
                   />
                 </div>
+                <select
+                  value={buildClassFilter}
+                  onChange={(e) =>
+                    setBuildClassFilter(e.target.value as ClassId | "all")
+                  }
+                  className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
+                >
+                  <option value="all">{t.common.anyElement}</option>
+                  {DOFUS_CLASSES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {lang === "fr" ? c.fr : c.en}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={buildElementFilter}
+                  onChange={(e) =>
+                    setBuildElementFilter(e.target.value as ElementKey | "all")
+                  }
+                  className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
+                >
+                  <option value="all">{t.common.allElements}</option>
+                  {DOFUS_ELEMENTS.map((el) => (
+                    <option key={el.key} value={el.key}>
+                      {lang === "fr" ? el.fr : el.en}
+                    </option>
+                  ))}
+                </select>
               </div>
+            </div>
 
-              {filteredBuilds.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  Aucun build trouvé. Importez un fichier{" "}
-                  <code className="text-xs bg-muted px-1.5 py-0.5 rounded">
-                    dofstuff-builds
-                  </code>{" "}
-                  dans l&apos;onglet Import / Export.
-                </p>
-              ) : (
-                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredBuilds.map((b) => (
+            {filteredBuilds.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t.catalogue.empty}</p>
+            ) : (
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredBuilds.map((b) => {
+                  const owners = getBuildOwners(b.id);
+                  const isActive = analysis.activeBuildIds.has(b.id);
+                  return (
                     <div
                       key={b.id}
-                      className="p-4 rounded-xl border border-border bg-background space-y-2"
+                      className="p-4 rounded-xl border border-border bg-background flex flex-col justify-between gap-3"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="font-semibold text-sm">
-                            {b.title || `${b.className} Niv. ${b.level}`}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {b.source} · {b.mode} · Niv. {b.level}
-                          </div>
-                        </div>
-                        {b.sourceUrl && (
-                          <a
-                            href={b.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-muted-foreground hover:text-primary"
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <Link
+                            href={`/dostuff/build/${encodeURIComponent(b.id)}`}
+                            className="font-semibold text-sm hover:text-primary transition-colors"
                           >
-                            <ExternalLink size={15} />
-                          </a>
+                            {b.title}
+                          </Link>
+                          {b.sourceUrl && (
+                            <a
+                              href={b.sourceUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-muted-foreground hover:text-primary shrink-0"
+                            >
+                              <ExternalLink size={14} />
+                            </a>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 items-center">
+                          <ClassBadge classId={b.classId} lang={lang} />
+                          <span className="text-xs px-2 py-0.5 rounded-full border border-border text-muted-foreground">
+                            {t.common.level} {b.level} · {b.mode}
+                          </span>
+                          {b.elements.map((el) => (
+                            <ElementBadge key={el} element={el} lang={lang} />
+                          ))}
+                        </div>
+
+                        <div className="text-xs text-muted-foreground line-clamp-2">
+                          {Object.values(b.slots)
+                            .map((s) => getSlotName(s))
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+
+                        <div className="text-[11px] text-muted-foreground">
+                          {owners.length > 0 ? (
+                            <>
+                              {t.catalogue.linkedTo}:{" "}
+                              {owners.map((o) => o.memberName).join(", ")}
+                              {isActive && " (active)"}
+                            </>
+                          ) : (
+                            t.catalogue.standalone
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2 border-t border-border">
+                        <Link
+                          href={`/dostuff/build/${encodeURIComponent(b.id)}`}
+                          className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-90"
+                        >
+                          {t.common.open}
+                        </Link>
+                        {profile.teams.length > 0 && (
+                          <select
+                            defaultValue=""
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!val.includes("::")) return;
+                              const [teamId, memberId] = val.split("::");
+                              linkBuildToMember(b.id, teamId, memberId);
+                              setStatusMsg(t.catalogue.linkAdded);
+                              e.target.value = "";
+                            }}
+                            className="flex-1 min-w-0 px-2 py-1.5 rounded-lg border border-border bg-card text-xs"
+                          >
+                            <option value="">{t.catalogue.linkToChar}...</option>
+                            {profile.teams.map((team) => (
+                              <optgroup key={team.id} label={team.name}>
+                                {team.members.map((m) => (
+                                  <option key={m.id} value={`${team.id}::${m.id}`}>
+                                    {m.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
                         )}
                       </div>
-                      <div className="text-xs text-muted-foreground line-clamp-3">
-                        {Object.values(b.slots)
-                          .map((s) => getSlotName(s))
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-
-        {/* --- IMPORT / EXPORT TAB --- */}
-        {tab === "io" && (
-          <div className="grid md:grid-cols-2 gap-6">
-            <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
-              <h2 className="font-bold text-lg">Profil (Équipes + Banque)</h2>
-              <p className="text-sm text-muted-foreground">
-                Sauvegarde locale dans votre navigateur. Exportez régulièrement votre
-                profil en JSON pour garder une sauvegarde.
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <button
-                  onClick={handleExportProfile}
-                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium flex items-center gap-2 hover:opacity-90"
-                >
-                  <Download size={16} /> Exporter le profil
-                </button>
-                <label className="px-4 py-2 rounded-xl border border-border hover:bg-muted text-sm font-medium flex items-center gap-2 cursor-pointer">
-                  <Upload size={16} /> Importer un profil
-                  <input
-                    type="file"
-                    accept="application/json"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleImportProfile(f);
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
+                  );
+                })}
               </div>
-            </section>
+            )}
+          </section>
+        </div>
+      )}
 
-            <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
-              <h2 className="font-bold text-lg">Catalogue de builds</h2>
-              <p className="text-sm text-muted-foreground">
-                Stocké dans IndexedDB. Importer un nouveau catalogue ne modifie jamais
-                votre banque ni vos équipes.
-              </p>
-              <select
-                value={importMode}
-                onChange={(e) =>
-                  setImportMode(
-                    e.target.value as "merge" | "replace-source" | "replace-all"
-                  )
-                }
-                className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm"
+      {/* ==================== IMPORT / EXPORT TAB ==================== */}
+      {activeTab === "io" && (
+        <div className="grid md:grid-cols-2 gap-6">
+          <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-bold text-lg">{t.io.profileHeading}</h2>
+              {dirty && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
+                  {t.io.dirtyBadge}
+                </span>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground">{t.io.profileDesc}</p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={handleExportProfile}
+                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium inline-flex items-center gap-2 hover:opacity-90"
               >
-                <option value="replace-source">Remplacer la même source uniquement</option>
-                <option value="merge">Fusionner avec l&apos;existant</option>
-                <option value="replace-all">Tout remplacer</option>
-              </select>
+                <Download size={16} /> {t.io.exportProfile}
+              </button>
+              <label className="px-4 py-2 rounded-xl border border-border hover:bg-muted text-sm font-medium inline-flex items-center gap-2 cursor-pointer">
+                <Upload size={16} /> {t.io.importProfile}
+                <input
+                  type="file"
+                  accept="application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleImportProfile(f);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+          </section>
+
+          <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
+            <h2 className="font-bold text-lg">{t.io.buildsHeading}</h2>
+            <p className="text-sm text-muted-foreground">{t.io.buildsDesc}</p>
+            <select
+              value={importMode}
+              onChange={(e) =>
+                setImportMode(
+                  e.target.value as "merge" | "replace-source" | "replace-all"
+                )
+              }
+              className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm"
+            >
+              <option value="replace-source">{t.io.modeReplaceSource}</option>
+              <option value="merge">{t.io.modeMerge}</option>
+              <option value="replace-all">{t.io.modeReplaceAll}</option>
+            </select>
+            <div className="flex flex-wrap gap-3">
               <label className="inline-flex px-4 py-2 rounded-xl border border-border hover:bg-muted text-sm font-medium items-center gap-2 cursor-pointer">
-                <Upload size={16} /> Importer dofstuff-builds JSON
+                <Upload size={16} /> {t.io.importBuilds}
                 <input
                   type="file"
                   accept="application/json"
@@ -763,30 +991,40 @@ export default function DoStuffPage() {
                   }}
                 />
               </label>
-            </section>
-          </div>
-        )}
-      </main>
+              <button
+                type="button"
+                onClick={() => void importBuildsList([], "replace-all")}
+                className="px-4 py-2 rounded-xl border border-border hover:bg-muted text-sm text-muted-foreground"
+              >
+                {t.io.clearBuilds}
+              </button>
+            </div>
+          </section>
 
-      <footer className="border-t border-border py-8 mt-12 text-center text-xs text-muted-foreground">
-        Les noms et visuels d&apos;items Dofus appartiennent à Ankama. Recherche via
-        l&apos;API communautaire DofusDude.
-      </footer>
-
-      {undo && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-card border border-border shadow-lg text-sm">
-          <span>{undo.message}</span>
-          <button
-            onClick={() => {
-              undo.restore();
-              setUndo(null);
-            }}
-            className="text-primary font-semibold flex items-center gap-1"
-          >
-            <Undo2 size={14} /> Annuler
-          </button>
+          <section className="md:col-span-2 p-5 rounded-2xl border border-border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="font-bold text-base">{t.io.itemLangHeading}</h2>
+              <p className="text-sm text-muted-foreground">{t.io.itemLangDesc}</p>
+            </div>
+            <div className="flex gap-2">
+              {(["fr", "en"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setItemLang(code)}
+                  className={`px-4 py-2 rounded-xl border text-sm font-semibold uppercase ${
+                    itemLang === code
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border hover:bg-muted"
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          </section>
         </div>
       )}
-    </div>
+    </>
   );
 }

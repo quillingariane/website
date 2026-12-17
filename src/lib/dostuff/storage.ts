@@ -1,28 +1,53 @@
-import { BuildRecord, BuildsCatalogV1, createEmptyProfile, ProfileV1 } from "./types";
+import {
+  BuildRecord,
+  BuildsCatalogV1,
+  createEmptyProfile,
+  migrateBuild,
+  migrateProfile,
+  ProfileV1,
+} from "./types";
 
 const PROFILE_KEY = "dofstuff:v1:profile";
+const PREFS_KEY = "dofstuff:v1:prefs";
 const IDB_NAME = "dofstuff_db";
 const IDB_STORE = "builds";
 const IDB_VERSION = 1;
+
+export interface UIPrefs {
+  lang: "en" | "fr";
+  itemLang: "fr" | "en";
+  darkMode: boolean;
+}
+
+export function loadPrefs(): UIPrefs {
+  if (typeof window === "undefined") {
+    return { lang: "en", itemLang: "fr", darkMode: false };
+  }
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    if (!raw) return { lang: "en", itemLang: "fr", darkMode: false };
+    const p = JSON.parse(raw) as Partial<UIPrefs>;
+    return {
+      lang: p.lang === "fr" ? "fr" : "en",
+      itemLang: p.itemLang === "en" ? "en" : "fr",
+      darkMode: Boolean(p.darkMode),
+    };
+  } catch {
+    return { lang: "en", itemLang: "fr", darkMode: false };
+  }
+}
+
+export function savePrefs(prefs: UIPrefs): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+}
 
 export function loadProfile(): ProfileV1 {
   if (typeof window === "undefined") return createEmptyProfile();
   try {
     const raw = window.localStorage.getItem(PROFILE_KEY);
     if (!raw) return createEmptyProfile();
-    const parsed = JSON.parse(raw) as Partial<ProfileV1>;
-    if (parsed.kind !== "dofstuff-profile" || parsed.schemaVersion !== 1) {
-      return createEmptyProfile();
-    }
-    return {
-      ...createEmptyProfile(),
-      ...parsed,
-      settings: { ...createEmptyProfile().settings, ...(parsed.settings ?? {}) },
-      bank: { items: parsed.bank?.items ?? {} },
-      pins: parsed.pins ?? {},
-      slotOverrides: parsed.slotOverrides ?? {},
-      teams: Array.isArray(parsed.teams) ? parsed.teams : [],
-    };
+    return migrateProfile(JSON.parse(raw));
   } catch {
     return createEmptyProfile();
   }
@@ -30,8 +55,7 @@ export function loadProfile(): ProfileV1 {
 
 export function saveProfile(profile: ProfileV1): void {
   if (typeof window === "undefined") return;
-  const next: ProfileV1 = { ...profile, exportedAt: new Date().toISOString() };
-  window.localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+  window.localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
 }
 
 function openBuildsDB(): Promise<IDBDatabase> {
@@ -55,8 +79,35 @@ export async function loadBuilds(): Promise<BuildRecord[]> {
     const tx = db.transaction(IDB_STORE, "readonly");
     const store = tx.objectStore(IDB_STORE);
     const req = store.getAll();
-    req.onsuccess = () => resolve((req.result as BuildRecord[]) ?? []);
+    req.onsuccess = () => {
+      const raw = (req.result as unknown[]) ?? [];
+      resolve(
+        raw
+          .map((item) => migrateBuild(item))
+          .filter((x): x is BuildRecord => x !== null)
+      );
+    };
     req.onerror = () => reject(req.error);
+  });
+}
+
+export async function putSingleBuild(build: BuildRecord): Promise<void> {
+  const db = await openBuildsDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(build);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function removeSingleBuild(buildId: string): Promise<void> {
+  const db = await openBuildsDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).delete(buildId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
@@ -67,15 +118,17 @@ export async function saveBuilds(
 ): Promise<BuildRecord[]> {
   const db = await openBuildsDB();
   const existing = mode === "replace-all" ? [] : await loadBuilds();
-
-  let base = existing;
-  if (mode === "replace-source" && source) {
-    base = existing.filter((b) => b.source !== source);
-  }
+  const base =
+    mode === "replace-source" && source
+      ? existing.filter((b) => b.source !== source)
+      : existing;
 
   const map = new Map<string, BuildRecord>();
   for (const b of base) map.set(b.id, b);
-  for (const b of incoming) map.set(b.id, b);
+  for (const raw of incoming) {
+    const normalized = migrateBuild(raw);
+    if (normalized) map.set(normalized.id, normalized);
+  }
   const merged = Array.from(map.values());
 
   await new Promise<void>((resolve, reject) => {
@@ -90,12 +143,13 @@ export async function saveBuilds(
   if (navigator.storage?.persist) {
     void navigator.storage.persist().catch(() => {});
   }
-
   return merged;
 }
 
 export function downloadJsonFile(filename: string, data: unknown): void {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify(data, null, 2)], {
+    type: "application/json",
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
