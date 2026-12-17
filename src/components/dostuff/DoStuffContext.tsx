@@ -10,7 +10,15 @@ import React, {
   useState,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Moon, Sun, Undo2, X } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Info,
+  Moon,
+  Sun,
+  Undo2,
+  X,
+} from "lucide-react";
 import HomeButton from "@/components/homeButton";
 import { UI_TEXT, UILang } from "@/lib/dostuff/i18n";
 import {
@@ -36,6 +44,13 @@ import {
 } from "@/lib/dostuff/types";
 
 export type HubTab = "teams" | "bank" | "builds" | "io";
+export type ToastKind = "success" | "error" | "info";
+
+interface ToastItem {
+  id: string;
+  message: string;
+  kind: ToastKind;
+}
 
 interface UndoToast {
   message: string;
@@ -59,12 +74,14 @@ interface DoStuffContextValue {
 
   profile: ProfileV1;
   setProfile: React.Dispatch<React.SetStateAction<ProfileV1>>;
+  replaceProfileRaw: (next: ProfileV1) => void;
   builds: BuildRecord[];
   buildById: Map<string, BuildRecord>;
   analysis: BankAnalysis;
 
   statusMsg: string | null;
   setStatusMsg: (m: string | null) => void;
+  notify: (message: string, kind?: ToastKind) => void;
   showUndo: (message: string, restore: () => void) => void;
 
   dirty: boolean;
@@ -90,6 +107,18 @@ interface DoStuffContextValue {
 
 const DoStuffContext = createContext<DoStuffContextValue | null>(null);
 
+const TOAST_STYLE: Record<ToastKind, string> = {
+  success: "border-emerald-500/40 bg-card text-foreground",
+  error: "border-rose-500/50 bg-card text-foreground",
+  info: "border-border bg-card text-foreground",
+};
+
+const TOAST_ICON: Record<ToastKind, React.ReactNode> = {
+  success: <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />,
+  error: <AlertCircle size={16} className="text-rose-500 shrink-0 mt-0.5" />,
+  info: <Info size={16} className="text-primary shrink-0 mt-0.5" />,
+};
+
 export function DoStuffProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -103,7 +132,8 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
 
   const [profile, setProfile] = useState<ProfileV1>(createEmptyProfile);
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimers = useRef>>(new Map());
   const [undo, setUndo] = useState<UndoToast | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -121,6 +151,13 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
       setBuilds(list);
       setHydrated(true);
     });
+
+    const timersMap = toastTimers.current;
+    return () => {
+      timersMap.forEach((timer) => clearTimeout(timer));
+      timersMap.clear();
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -133,6 +170,34 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
     if (!hydrated) return;
     saveProfile(profile);
   }, [profile, hydrated]);
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimers.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimers.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (message: string, kind: ToastKind = "info") => {
+      const id = crypto.randomUUID();
+      setToasts((prev) => [...prev.slice(-3), { id, message, kind }]);
+      const duration = kind === "error" ? 7000 : 4000;
+      const timer = setTimeout(() => dismissToast(id), duration);
+      toastTimers.current.set(id, timer);
+    },
+    [dismissToast]
+  );
+
+  // Backwards-compatible wrapper for existing pages calling setStatusMsg
+  const setStatusMsg = useCallback(
+    (m: string | null) => {
+      if (m) notify(m, "info");
+    },
+    [notify]
+  );
 
   const setActiveTab = useCallback(
     (tab: HubTab) => {
@@ -174,6 +239,10 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
+
+  const replaceProfileRaw = useCallback((next: ProfileV1) => {
+    setProfile(next);
+  }, []);
 
   const markExported = useCallback(() => {
     const now = new Date().toISOString();
@@ -277,10 +346,11 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
       const team = profile.teams.find((x) => x.id === teamId);
       const conflict = getBuildTeamConflict(buildId, teamId, profile, memberId);
       if (conflict && team) {
-        setStatusMsg(
+        notify(
           t.catalogue.teamConflict
             .replace("{member}", conflict.name)
-            .replace("{team}", team.name)
+            .replace("{team}", team.name),
+          "error"
         );
         return false;
       }
@@ -302,7 +372,7 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [profile, setStatusMsg, t.catalogue.teamConflict, updateProfile]
+    [profile, notify, t.catalogue.teamConflict, updateProfile]
   );
 
   const unlinkBuildFromMember = useCallback(
@@ -406,11 +476,13 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
     setSelectedTeamId,
     profile,
     setProfile: setProfileWrapped,
+    replaceProfileRaw,
     builds,
     buildById,
     analysis,
-    statusMsg,
+    statusMsg: null,
     setStatusMsg,
+    notify,
     showUndo,
     dirty,
     markExported,
@@ -488,18 +560,6 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
         </nav>
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8 space-y-6">
-          {statusMsg && (
-            <div className="flex items-center justify-between px-4 py-2.5 rounded-xl border border-border bg-card text-sm">
-              <span>{statusMsg}</span>
-              <button
-                type="button"
-                onClick={() => setStatusMsg(null)}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X size={16} />
-              </button>
-            </div>
-          )}
           {children}
         </main>
 
@@ -507,8 +567,36 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
           {t.footer}
         </footer>
 
+        {/* Floating notification toasts */}
+        {toasts.length > 0 && (
+          <div
+            aria-live="polite"
+            className="fixed bottom-6 right-6 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-3rem)] pointer-events-none"
+          >
+            {toasts.map((toast) => (
+              <div
+                key={toast.id}
+                role={toast.kind === "error" ? "alert" : "status"}
+                className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-xl text-sm ${TOAST_STYLE[toast.kind]}`}
+              >
+                {TOAST_ICON[toast.kind]}
+                <span className="flex-1 min-w-0 leading-snug">{toast.message}</span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(toast.id)}
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="Dismiss"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Undo toast */}
         {undo && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-card border border-border shadow-lg text-sm">
+          <div className="fixed bottom-24 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-card border border-border shadow-xl text-sm">
             <span>{undo.message}</span>
             <button
               type="button"

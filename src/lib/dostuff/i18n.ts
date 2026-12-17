@@ -6,7 +6,7 @@ export const UI_TEXT = {
       teams: "Teams",
       bank: "Bank",
       catalogue: "Catalogue",
-      io: "Import / Export",
+      io: "Settings",
     },
     common: {
       add: "Add",
@@ -157,6 +157,11 @@ export const UI_TEXT = {
       profileImported: "Profile imported",
       buildsImported: "Catalogue imported",
       clearBuilds: "Clear all builds",
+      exportBuilds: "Export catalogue",
+      exportManualOnly: "Manual builds only",
+      buildsExported: "Exported {count} build(s).",
+      noBuildsToExport: "No builds to export for this selection.",
+      buildsCleared: "Catalogue cleared.",
     },
     autocomplete: {
       unavailable: "Search unavailable",
@@ -173,7 +178,7 @@ export const UI_TEXT = {
       teams: "Équipes",
       bank: "Banque",
       catalogue: "Catalogue",
-      io: "Import / Export",
+      io: "Paramètres",
     },
     common: {
       add: "Ajouter",
@@ -324,6 +329,11 @@ export const UI_TEXT = {
       profileImported: "Profil importé",
       buildsImported: "Catalogue importé",
       clearBuilds: "Vider le catalogue",
+      exportBuilds: "Exporter le catalogue",
+      exportManualOnly: "Builds manuels uniquement",
+      buildsExported: "{count} build(s) exporté(s).",
+      noBuildsToExport: "Aucun build à exporter pour cette sélection.",
+      buildsCleared: "Catalogue vidé.",
     },
     autocomplete: {
       unavailable: "Recherche indisponible",

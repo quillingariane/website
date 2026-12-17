@@ -8,7 +8,7 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Minus,
+  X,
   Pencil,
   Plus,
   Search,
@@ -40,6 +40,7 @@ import {
   isValidProfile,
 } from "@/lib/dostuff/storage";
 import {
+  BuildsCatalogV1,
   getSlotName,
   migrateProfile,
   Team,
@@ -64,6 +65,8 @@ export default function DoStuffPage() {
     activeTab,
     profile,
     setProfile,
+    replaceProfileRaw,
+    notify,
     builds,
     buildById,
     analysis,
@@ -102,6 +105,7 @@ export default function DoStuffPage() {
   const [importMode, setImportMode] = useState<"merge" | "replace-source" | "replace-all">(
     "replace-source"
   );
+  const [exportManualOnly, setExportManualOnly] = useState(false);
 
   const selectedTeam: Team | undefined = profile.teams.find(
     (team) => team.id === selectedTeamId
@@ -307,38 +311,74 @@ export default function DoStuffPage() {
     const stamped = markExported();
     const date = new Date().toISOString().slice(0, 10);
     downloadJsonFile(`dofstuff-profile-${date}.json`, stamped);
-    setStatusMsg(t.io.exported);
+    notify(t.io.exported, "success");
   };
 
   const handleImportProfile = async (file: File) => {
     try {
       const data: unknown = JSON.parse(await file.text());
       if (!isValidProfile(data)) {
-        setStatusMsg(t.io.invalidProfile);
+        notify(t.io.invalidProfile, "error");
         return;
       }
       const prev = profile;
       const migrated = migrateProfile(data);
-      setProfile(migrated);
+      replaceProfileRaw(migrated);
       setSelectedTeamId(migrated.teams[0]?.id ?? null);
-      setStatusMsg(`${t.io.profileImported} (${migrated.teams.length})`);
-      showUndo(t.io.profileImported, () => setProfile(prev));
+      notify(`${t.io.profileImported} (${migrated.teams.length})`, "success");
+      showUndo(t.io.profileImported, () => replaceProfileRaw(prev));
     } catch {
-      setStatusMsg(t.io.readError);
+      notify(t.io.readError, "error");
     }
+  };
+
+  const handleExportBuilds = () => {
+    const subset = exportManualOnly
+      ? builds.filter((b) => b.source === "manual")
+      : builds;
+    if (subset.length === 0) {
+      notify(t.io.noBuildsToExport, "error");
+      return;
+    }
+    const payload: BuildsCatalogV1 = {
+      kind: "dofstuff-builds",
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      source: exportManualOnly ? "manual" : "mixed",
+      builds: subset,
+    };
+    const date = new Date().toISOString().slice(0, 10);
+    const suffix = exportManualOnly ? "manual-" : "";
+    downloadJsonFile(`dofstuff-builds-${suffix}${date}.json`, payload);
+    notify(
+      t.io.buildsExported.replace("{count}", String(subset.length)),
+      "success"
+    );
   };
 
   const handleImportBuilds = async (file: File) => {
     try {
       const data: unknown = JSON.parse(await file.text());
       if (!isValidBuildsCatalog(data)) {
-        setStatusMsg(t.io.invalidBuilds);
+        notify(t.io.invalidBuilds, "error");
         return;
       }
       const next = await importBuildsList(data.builds, importMode, data.source);
-      setStatusMsg(`${t.io.buildsImported} (${data.builds.length} / total: ${next.length})`);
+      notify(
+        `${t.io.buildsImported} (${data.builds.length} / total: ${next.length})`,
+        "success"
+      );
     } catch {
-      setStatusMsg(t.io.readError);
+      notify(t.io.readError, "error");
+    }
+  };
+
+  const handleClearBuilds = async () => {
+    const prev = builds;
+    await importBuildsList([], "replace-all");
+    notify(t.io.buildsCleared, "info");
+    if (prev.length > 0) {
+      showUndo(t.io.buildsCleared, () => void importBuildsList(prev, "merge"));
     }
   };
 
@@ -1027,7 +1067,7 @@ export default function DoStuffPage() {
                             {counts.hasMountPet ? (
                               <Check size={11} className="text-emerald-600 dark:text-emerald-400" />
                             ) : (
-                              <Minus size={11} />
+                              <X size={11} strokeWidth={2.5} />
                             )}
                           </span>
                         </div>
@@ -1154,6 +1194,17 @@ export default function DoStuffPage() {
           <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
             <h2 className="font-bold text-lg">{t.io.buildsHeading}</h2>
             <p className="text-sm text-muted-foreground">{t.io.buildsDesc}</p>
+
+            <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={exportManualOnly}
+                onChange={(e) => setExportManualOnly(e.target.checked)}
+                className="accent-primary"
+              />
+              {t.io.exportManualOnly}
+            </label>
+
             <select
               value={importMode}
               onChange={(e) =>
@@ -1167,7 +1218,15 @@ export default function DoStuffPage() {
               <option value="merge">{t.io.modeMerge}</option>
               <option value="replace-all">{t.io.modeReplaceAll}</option>
             </select>
+
             <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={handleExportBuilds}
+                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium inline-flex items-center gap-2 hover:opacity-90"
+              >
+                <Download size={16} /> {t.io.exportBuilds}
+              </button>
               <label className="inline-flex px-4 py-2 rounded-xl border border-border hover:bg-muted text-sm font-medium items-center gap-2 cursor-pointer">
                 <Upload size={16} /> {t.io.importBuilds}
                 <input
@@ -1183,7 +1242,7 @@ export default function DoStuffPage() {
               </label>
               <button
                 type="button"
-                onClick={() => void importBuildsList([], "replace-all")}
+                onClick={() => void handleClearBuilds()}
                 className="px-4 py-2 rounded-xl border border-border hover:bg-muted text-sm text-muted-foreground"
               >
                 {t.io.clearBuilds}

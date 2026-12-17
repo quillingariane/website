@@ -8,7 +8,6 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Minus,
   Pencil,
   Plus,
   Trash2,
@@ -352,7 +351,7 @@ export default function BuildPage() {
                 }`}
               >
                 {t.build.mountPetLabel}
-                {slotCounts.hasMountPet ? <Check size={13} /> : <Minus size={13} />}
+                {slotCounts.hasMountPet ? <Check size={13} /> : <X size={13} />}
               </span>
 
               {build.sourceUrl && (
