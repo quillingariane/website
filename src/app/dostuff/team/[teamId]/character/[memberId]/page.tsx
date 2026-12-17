@@ -3,15 +3,33 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
-import { ClassBadge, ElementBadge } from "@/components/dostuff/Badges";
-import BuildForm from "@/components/dostuff/BuildForm";
-import { useDoStuff } from "@/components/dostuff/DoStuffContext";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import {
+  ClassId,
+  DOFUS_CLASSES,
+  ElementKey,
+} from "@/lib/dostuff/constants";
 import {
   countItemsInBuild,
-  getActiveBuildsForMember,
+  getBuildTeamConflict,
+  getCountedBuildsForMember,
   getNextBuildsForMember,
 } from "@/lib/dostuff/logic";
+import {
+  ClassBadge,
+  ElementBadge,
+  ElementMultiSelect,
+} from "@/components/dostuff/Badges";
+import BuildForm from "@/components/dostuff/BuildForm";
+import { useDoStuff } from "@/components/dostuff/DoStuffContext";
 
 export default function CharacterPage() {
   const params = useParams();
@@ -31,10 +49,15 @@ export default function CharacterPage() {
     linkBuildToMember,
     unlinkBuildFromMember,
     toggleBuildMuted,
+    setStatusMsg,
   } = useDoStuff();
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [matchCharFilter, setMatchCharFilter] = useState(true);
+  const [editingChar, setEditingChar] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const [draftClassId, setDraftClassId] = useState<ClassId>("iop");
+  const [draftElements, setDraftElements] = useState<ElementKey[]>([]);
 
   const team = profile.teams.find((x) => x.id === teamId);
   const member = team?.members.find((x) => x.id === memberId);
@@ -47,9 +70,9 @@ export default function CharacterPage() {
       .sort((a, b) => a.level - b.level || a.title.localeCompare(b.title));
   }, [member, buildById]);
 
-  const activeBuilds = useMemo(() => {
+  const countedBuilds = useMemo(() => {
     if (!team || !member) return [];
-    return getActiveBuildsForMember(member, buildById, team.currentLevel);
+    return getCountedBuildsForMember(member, buildById, team.currentLevel);
   }, [team, member, buildById]);
 
   const nextMilestone = useMemo(() => {
@@ -93,7 +116,43 @@ export default function CharacterPage() {
     );
   }
 
-  const activeIds = new Set(activeBuilds.map((b) => b.id));
+  const countedIds = new Set(countedBuilds.map((b) => b.id));
+
+  const openEditChar = () => {
+    setDraftName(member.name);
+    setDraftClassId(member.classId);
+    setDraftElements([...member.elements]);
+    setEditingChar(true);
+  };
+
+  const saveEditChar = () => {
+    if (!draftName.trim()) {
+      setStatusMsg(t.common.titleRequired);
+      return;
+    }
+    setProfile((p) => ({
+      ...p,
+      teams: p.teams.map((tm) =>
+        tm.id !== team.id
+          ? tm
+          : {
+              ...tm,
+              members: tm.members.map((m) =>
+                m.id !== member.id
+                  ? m
+                  : {
+                      ...m,
+                      name: draftName.trim(),
+                      classId: draftClassId,
+                      elements: draftElements,
+                    }
+              ),
+            }
+      ),
+    }));
+    setEditingChar(false);
+    setStatusMsg(t.common.saved);
+  };
 
   return (
     <div className="space-y-6">
@@ -116,6 +175,15 @@ export default function CharacterPage() {
               {member.elements.map((el) => (
                 <ElementBadge key={el} element={el} lang={lang} />
               ))}
+              <button
+                type="button"
+                onClick={openEditChar}
+                className="p-1.5 rounded-lg border border-border hover:bg-muted text-muted-foreground hover:text-foreground"
+                title={t.teams.editChar}
+                aria-label={t.teams.editChar}
+              >
+                <Pencil size={14} />
+              </button>
             </div>
             <div className="text-xs text-muted-foreground">
               {team.name} · {memberBuilds.length} {t.teams.linkedBuilds}
@@ -130,6 +198,50 @@ export default function CharacterPage() {
             <Plus size={16} /> {t.character.createBuild}
           </button>
         </div>
+
+        {editingChar && (
+          <div className="p-4 rounded-xl border border-border bg-background space-y-3">
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              <input
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-border bg-card text-sm"
+              />
+              <select
+                value={draftClassId}
+                onChange={(e) => setDraftClassId(e.target.value as ClassId)}
+                className="px-3 py-2 rounded-xl border border-border bg-card text-sm"
+              >
+                {DOFUS_CLASSES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {lang === "fr" ? c.fr : c.en}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <ElementMultiSelect
+              value={draftElements}
+              onChange={setDraftElements}
+              lang={lang}
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={saveEditChar}
+                className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90"
+              >
+                {t.common.save}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingChar(false)}
+                className="px-4 py-1.5 rounded-lg border border-border hover:bg-muted text-xs"
+              >
+                {t.common.cancel}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="p-4 rounded-xl border border-border bg-background space-y-2">
           <div className="flex items-center justify-between text-sm">
@@ -218,11 +330,15 @@ export default function CharacterPage() {
               ? `${t.character.linkExisting} (${linkableBuilds.length})...`
               : t.common.noResults}
           </option>
-          {linkableBuilds.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.title} · {t.common.level} {b.level} · {b.mode}
-            </option>
-          ))}
+          {linkableBuilds.map((b) => {
+            const conflict = getBuildTeamConflict(b.id, team.id, profile, member.id);
+            return (
+              <option key={b.id} value={b.id} disabled={!!conflict}>
+                {b.title} · {t.common.level} {b.level} · {b.mode}
+                {conflict ? ` (${t.character.alreadyInTeam}: ${conflict.name})` : ""}
+              </option>
+            );
+          })}
         </select>
       </section>
 
@@ -235,20 +351,21 @@ export default function CharacterPage() {
           <div className="grid md:grid-cols-2 gap-4">
             {memberBuilds.map((b) => {
               const isMuted = member.disabledBuildIds.includes(b.id);
-              const isActive = activeIds.has(b.id);
+              const isAbove = b.level > team.currentLevel;
+              const isCounted = countedIds.has(b.id);
               const items = Array.from(countItemsInBuild(b).values());
               const ownedCount = items.filter(({ item }) => {
                 const qty = analysis.getBankEntry(item)?.qty ?? 0;
                 const used =
                   analysis.usageMap.get(analysis.getBankKeyForItem(item))?.total ?? 0;
-                return isActive ? qty >= used && qty > 0 : qty > 0;
+                return isCounted ? qty >= used && qty > 0 : qty > 0;
               }).length;
 
               return (
                 <div
                   key={b.id}
                   className={`p-4 rounded-xl border bg-background space-y-3 ${
-                    isActive ? "border-primary" : "border-border"
+                    isCounted ? "border-primary" : "border-border"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -266,9 +383,9 @@ export default function CharacterPage() {
                         {b.elements.map((el) => (
                           <ElementBadge key={el} element={el} lang={lang} />
                         ))}
-                        {isActive && (
+                        {isCounted && (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary text-primary-foreground font-semibold">
-                            Active
+                            {t.character.countedInBank}
                           </span>
                         )}
                         {isMuted && (
@@ -276,12 +393,35 @@ export default function CharacterPage() {
                             {t.character.mutedInBank}
                           </span>
                         )}
+                        {isAbove && !isMuted && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
+                            {t.character.aboveTeamLevel}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="text-xs text-muted-foreground">
-                    {ownedCount}/{items.length} {t.character.readyCount}
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <span>
+                      {ownedCount}/{items.length} {t.character.readyCount}
+                    </span>
+                    {isAbove && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setProfile((p) => ({
+                            ...p,
+                            teams: p.teams.map((tm) =>
+                              tm.id === team.id ? { ...tm, currentLevel: b.level } : tm
+                            ),
+                          }))
+                        }
+                        className="text-primary hover:underline font-medium"
+                      >
+                        {t.teams.jumpTo} {b.level}
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border">

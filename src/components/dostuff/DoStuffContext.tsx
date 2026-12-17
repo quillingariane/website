@@ -16,6 +16,7 @@ import { UI_TEXT, UILang } from "@/lib/dostuff/i18n";
 import {
   BankAnalysis,
   computeBankAnalysis,
+  getBuildTeamConflict,
 } from "@/lib/dostuff/logic";
 import {
   loadBuilds,
@@ -30,7 +31,6 @@ import {
 import {
   BuildRecord,
   createEmptyProfile,
-  normalizeItemName,
   ProfileV1,
   SlotItem,
 } from "@/lib/dostuff/types";
@@ -77,7 +77,7 @@ interface DoStuffContextValue {
     mode: "merge" | "replace-source" | "replace-all",
     source?: string
   ) => Promise<BuildRecord[]>;
-  linkBuildToMember: (buildId: string, teamId: string, memberId: string) => void;
+  linkBuildToMember: (buildId: string, teamId: string, memberId: string) => boolean;
   unlinkBuildFromMember: (buildId: string, teamId: string, memberId: string) => void;
   toggleBuildMuted: (teamId: string, memberId: string, buildId: string) => void;
   getBuildOwners: (buildId: string) => {
@@ -156,8 +156,8 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
   );
 
   const analysis = useMemo(
-    () => computeBankAnalysis(profile, builds, selectedTeamId),
-    [profile, builds, selectedTeamId]
+    () => computeBankAnalysis(profile, builds),
+    [profile, builds]
   );
 
   const dirty =
@@ -273,15 +273,26 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
   );
 
   const linkBuildToMember = useCallback(
-    (buildId: string, teamId: string, memberId: string) => {
+    (buildId: string, teamId: string, memberId: string): boolean => {
+      const team = profile.teams.find((x) => x.id === teamId);
+      const conflict = getBuildTeamConflict(buildId, teamId, profile, memberId);
+      if (conflict && team) {
+        setStatusMsg(
+          t.catalogue.teamConflict
+            .replace("{member}", conflict.name)
+            .replace("{team}", team.name)
+        );
+        return false;
+      }
+
       updateProfile((p) => ({
         ...p,
-        teams: p.teams.map((team) =>
-          team.id !== teamId
-            ? team
+        teams: p.teams.map((tm) =>
+          tm.id !== teamId
+            ? tm
             : {
-                ...team,
-                members: team.members.map((m) =>
+                ...tm,
+                members: tm.members.map((m) =>
                   m.id !== memberId || m.buildIds.includes(buildId)
                     ? m
                     : { ...m, buildIds: [...m.buildIds, buildId] }
@@ -289,8 +300,9 @@ export function DoStuffProvider({ children }: { children: React.ReactNode }) {
               }
         ),
       }));
+      return true;
     },
-    [updateProfile]
+    [profile, setStatusMsg, t.catalogue.teamConflict, updateProfile]
   );
 
   const unlinkBuildFromMember = useCallback(

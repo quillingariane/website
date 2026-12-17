@@ -25,7 +25,7 @@ export interface BuildRecord {
   level: number;
   budget?: string;
   classId: ClassId;
-  className: string; // kept for JSON v1 readability
+  className: string;
   elements: ElementKey[];
   variant?: string | null;
   views?: number;
@@ -47,7 +47,7 @@ export interface TeamMember {
   classId: ClassId;
   elements: ElementKey[];
   buildIds: string[];
-  disabledBuildIds: string[]; // linked builds muted from Bank calculation
+  disabledBuildIds: string[];
 }
 
 export interface Team {
@@ -66,8 +66,8 @@ export interface BankEntry {
 
 export interface ProfileSettings {
   include200: boolean;
-  shareWithinCharacter: boolean; // true = max across a char's active builds (real Dofus play)
-  bankScope: "all" | "selected";
+  shareWithinCharacter: boolean;
+  bankScope: string; // "all" or a team.id
 }
 
 export interface ProfileV1 {
@@ -77,7 +77,6 @@ export interface ProfileV1 {
   lastExportedAt: string | null;
   settings: ProfileSettings;
   teams: Team[];
-  // Legacy keys kept optional so older exports still import cleanly
   pins?: Record<string, string>;
   slotOverrides?: Record<string, Partial<Record<SlotKey, SlotItem>>>;
   bank: {
@@ -146,7 +145,7 @@ export function migrateBuild(raw: unknown): BuildRecord | null {
   const slots: Partial<Record<SlotKey, SlotItem>> = {};
   if (obj.slots && typeof obj.slots === "object") {
     for (const [k, v] of Object.entries(obj.slots as Record<string, unknown>)) {
-      if (!VALID_SLOTS.has(k)) continue; // safely drops mountPet / unknown legacy keys
+      if (!VALID_SLOTS.has(k)) continue;
       const meta = getSlotMeta(v as string | SlotItem | undefined);
       if (meta) slots[k as SlotKey] = meta;
     }
@@ -264,6 +263,17 @@ export function migrateProfile(raw: unknown): ProfileV1 {
   }
 
   const s = (obj.settings ?? {}) as Record<string, unknown>;
+  const rawScope = typeof s.bankScope === "string" ? s.bankScope : "all";
+  const validTeamIds = new Set(teams.map((t) => t.id));
+  const bankScope =
+    rawScope === "all"
+      ? "all"
+      : rawScope === "selected"
+      ? teams[0]?.id ?? "all"
+      : validTeamIds.has(rawScope)
+      ? rawScope
+      : "all";
+
   return {
     kind: "dofstuff-profile",
     schemaVersion: 1,
@@ -277,7 +287,7 @@ export function migrateProfile(raw: unknown): ProfileV1 {
         typeof s.shareWithinCharacter === "boolean"
           ? s.shareWithinCharacter
           : true,
-      bankScope: s.bankScope === "selected" ? "selected" : "all",
+      bankScope,
     },
     teams,
     pins,

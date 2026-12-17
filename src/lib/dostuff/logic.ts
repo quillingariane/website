@@ -9,14 +9,19 @@ import {
   TeamMember,
 } from "./types";
 
+export interface UsageOwnerBuild {
+  id: string;
+  title: string;
+  count: number;
+}
+
 export interface UsageOwner {
   teamId: string;
   teamName: string;
   memberId: string;
   memberName: string;
-  buildId: string;
-  buildTitle: string;
   count: number;
+  builds: UsageOwnerBuild[];
 }
 
 export interface BankUsageItem {
@@ -30,48 +35,47 @@ export interface BankUsageItem {
 
 export interface BankAnalysis {
   usageMap: Map<string, BankUsageItem>;
-  activeBuildIds: Set<string>;
+  countedBuildIds: Set<string>;
   getBankKeyForItem: (item: SlotItem) => string;
   getBankEntry: (item: SlotItem) => BankEntry | undefined;
 }
 
-export function buildSpecKey(build: BuildRecord): string {
-  if (build.elements.length === 0) return "default";
-  return [...build.elements].sort().join("+");
+export type ItemBankStatus = "missing" | "all-in-use" | "partial-free" | "free";
+
+export function getBankStatusClasses(status: ItemBankStatus): string {
+  switch (status) {
+    case "missing":
+      return "bg-rose-500/15 text-rose-600 dark:text-rose-400";
+    case "all-in-use":
+      return "bg-orange-500/15 text-orange-600 dark:text-orange-400";
+    case "partial-free":
+      return "bg-lime-500/15 text-lime-700 dark:text-lime-300";
+    case "free":
+      return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400";
+  }
+}
+
+export function getItemStatusBucket(qty: number, need: number): ItemBankStatus {
+  if (need > qty) return "missing";
+  if (need > 0 && qty === need) return "all-in-use";
+  if (need > 0 && qty > need) return "partial-free";
+  return "free";
 }
 
 /**
- * Picks the highest-level enabled build <= targetLevel for each distinct element combo.
- * Example: if Rogue has Fire 60, Fire 110, and Air 110 at targetLevel=115,
- * both Fire 110 and Air 110 are returned (Fire 60 is superseded).
+ * Returns every enabled (non-muted) linked build at or below targetLevel.
+ * All returned builds are treated equally for Bank calculations.
  */
-export function getActiveBuildsForMember(
+export function getCountedBuildsForMember(
   member: TeamMember,
   allBuilds: Map<string, BuildRecord>,
   targetLevel: number
 ): BuildRecord[] {
   const disabled = new Set(member.disabledBuildIds ?? []);
-  const linked = member.buildIds
+  return member.buildIds
     .map((id) => allBuilds.get(id))
-    .filter((b): b is BuildRecord => !!b && !disabled.has(b.id) && b.level <= targetLevel);
-
-  const bySpec = new Map<string, BuildRecord[]>();
-  for (const b of linked) {
-    const key = buildSpecKey(b);
-    const list = bySpec.get(key) ?? [];
-    list.push(b);
-    bySpec.set(key, list);
-  }
-
-  const active: BuildRecord[] = [];
-  for (const list of bySpec.values()) {
-    const maxLvl = Math.max(...list.map((b) => b.level));
-    const best = list
-      .filter((b) => b.level === maxLvl)
-      .sort((a, b) => (b.views ?? 0) - (a.views ?? 0) || (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
-    if (best) active.push(best);
-  }
-  return active.sort((a, b) => a.title.localeCompare(b.title));
+    .filter((b): b is BuildRecord => !!b && !disabled.has(b.id) && b.level <= targetLevel)
+    .sort((a, b) => a.level - b.level || a.title.localeCompare(b.title));
 }
 
 export function getNextBuildsForMember(
@@ -109,7 +113,53 @@ export function getNextTeamMilestone(
   return { level: minNext, memberCount: count };
 }
 
-export function countItemsInBuild(build: BuildRecord): Map<string, { item: SlotItem; count: number }> {
+export function getBuildTeamConflict(
+  buildId: string,
+  teamId: string,
+  profile: ProfileV1,
+  excludeMemberId?: string
+): TeamMember | null {
+  const team = profile.teams.find((t) => t.id === teamId);
+  if (!team) return null;
+  return (
+    team.members.find(
+      (m) => m.id !== excludeMemberId && m.buildIds.includes(buildId)
+    ) ?? null
+  );
+}
+
+export function getBuildSlotCounts(build: BuildRecord): {
+  gearFilled: number;
+  gearTotal: number;
+  dofusFilled: number;
+  dofusTotal: number;
+  hasMountPet: boolean;
+} {
+  let gearFilled = 0;
+  let gearTotal = 0;
+  let dofusFilled = 0;
+  let dofusTotal = 0;
+  let hasMountPet = false;
+
+  for (const slot of SLOT_DEFS) {
+    const filled = Boolean(build.slots[slot.key]?.name);
+    if (slot.group === "gear") {
+      gearTotal += 1;
+      if (filled) gearFilled += 1;
+    } else if (slot.group === "dofus") {
+      dofusTotal += 1;
+      if (filled) dofusFilled += 1;
+    } else if (slot.group === "mountPet") {
+      hasMountPet = filled;
+    }
+  }
+
+  return { gearFilled, gearTotal, dofusFilled, dofusTotal, hasMountPet };
+}
+
+export function countItemsInBuild(
+  build: BuildRecord
+): Map<string, { item: SlotItem; count: number }> {
   const counts = new Map<string, { item: SlotItem; count: number }>();
   for (const slot of SLOT_DEFS) {
     const item = build.slots[slot.key];
@@ -128,12 +178,10 @@ export function countItemsInBuild(build: BuildRecord): Map<string, { item: SlotI
 
 export function computeBankAnalysis(
   profile: ProfileV1,
-  builds: BuildRecord[],
-  selectedTeamId: string | null
+  builds: BuildRecord[]
 ): BankAnalysis {
   const buildById = new Map(builds.map((b) => [b.id, b]));
 
-  // Secondary ankamaId lookup so items match even across EN/FR names
   const bankKeyByAnkamaId = new Map<number, string>();
   for (const [k, entry] of Object.entries(profile.bank.items)) {
     if (typeof entry.ankamaId === "number") {
@@ -154,46 +202,52 @@ export function computeBankAnalysis(
     return profile.bank.items[getBankKeyForItem(item)];
   };
 
+  const scope = profile.settings.bankScope;
   const teamsToScan =
-    profile.settings.bankScope === "selected" && selectedTeamId
-      ? profile.teams.filter((t) => t.id === selectedTeamId)
+    scope && scope !== "all"
+      ? profile.teams.filter((t) => t.id === scope)
       : profile.teams;
 
   const usageMap = new Map<string, BankUsageItem>();
-  const activeBuildIds = new Set<string>();
+  const countedBuildIds = new Set<string>();
 
   for (const team of teamsToScan) {
     for (const member of team.members) {
-      const activeBuilds = getActiveBuildsForMember(
+      const countedBuilds = getCountedBuildsForMember(
         member,
         buildById,
         team.currentLevel
       );
-      if (activeBuilds.length === 0) continue;
+      if (countedBuilds.length === 0) continue;
 
-      // Aggregate per character: max when sharing within character, sum otherwise
       const memberNeeds = new Map<
         string,
-        { item: SlotItem; count: number; build: BuildRecord }
+        { item: SlotItem; count: number; builds: UsageOwnerBuild[] }
       >();
 
-      for (const build of activeBuilds) {
-        activeBuildIds.add(build.id);
+      for (const build of countedBuilds) {
+        countedBuildIds.add(build.id);
         const inBuild = countItemsInBuild(build);
         for (const { item, count } of inBuild.values()) {
           const bankKey = getBankKeyForItem(item);
           const existing = memberNeeds.get(bankKey);
           if (!existing) {
-            memberNeeds.set(bankKey, { item, count, build });
-          } else if (profile.settings.shareWithinCharacter) {
-            if (count > existing.count) {
-              memberNeeds.set(bankKey, { item, count, build });
-            }
+            memberNeeds.set(bankKey, {
+              item,
+              count,
+              builds: [{ id: build.id, title: build.title, count }],
+            });
           } else {
+            const nextCount = profile.settings.shareWithinCharacter
+              ? Math.max(existing.count, count)
+              : existing.count + count;
             memberNeeds.set(bankKey, {
               item: existing.item.iconUrl ? existing.item : item,
-              count: existing.count + count,
-              build: existing.build,
+              count: nextCount,
+              builds: [
+                ...existing.builds,
+                { id: build.id, title: build.title, count },
+              ],
             });
           }
         }
@@ -215,24 +269,21 @@ export function computeBankAnalysis(
           teamName: team.name,
           memberId: member.id,
           memberName: member.name,
-          buildId: need.build.id,
-          buildTitle: need.build.title,
           count: need.count,
+          builds: need.builds,
         });
         usageMap.set(bankKey, cur);
       }
     }
   }
 
-  return { usageMap, activeBuildIds, getBankKeyForItem, getBankEntry };
+  return { usageMap, countedBuildIds, getBankKeyForItem, getBankEntry };
 }
-
-export type ItemBankStatus = "free" | "in-use" | "missing" | "owned-active";
 
 export function evaluateBuildItemStatus(
   item: SlotItem,
   needInBuild: number,
-  isActiveTeamBuild: boolean,
+  isCountedTeamBuild: boolean,
   analysis: BankAnalysis
 ): {
   status: ItemBankStatus;
@@ -248,22 +299,25 @@ export function evaluateBuildItemStatus(
   const free = Math.max(0, owned - usedByTeams);
   const owners = usage?.owners ?? [];
 
-  if (isActiveTeamBuild) {
-    if (owned >= usedByTeams && owned > 0) {
-      return { status: "owned-active", owned, usedByTeams, free, owners };
-    }
-    return { status: "missing", owned, usedByTeams, free, owners };
+  if (isCountedTeamBuild) {
+    return {
+      status: getItemStatusBucket(owned, usedByTeams),
+      owned,
+      usedByTeams,
+      free,
+      owners,
+    };
   }
 
-  // Build outside active team loadouts
-  if (owned === 0) {
+  // Standalone / uncounted build compared against currently available Bank items
+  if (owned < needInBuild) {
     return { status: "missing", owned, usedByTeams, free, owners };
   }
-  if (free >= needInBuild) {
+  if (usedByTeams === 0) {
     return { status: "free", owned, usedByTeams, free, owners };
   }
-  if (usedByTeams > 0) {
-    return { status: "in-use", owned, usedByTeams, free, owners };
+  if (free >= needInBuild) {
+    return { status: "partial-free", owned, usedByTeams, free, owners };
   }
-  return { status: "missing", owned, usedByTeams, free, owners };
+  return { status: "all-in-use", owned, usedByTeams, free, owners };
 }

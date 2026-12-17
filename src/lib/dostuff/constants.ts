@@ -1,4 +1,5 @@
 export type ClassId =
+  | "bellaphone"
   | "cra"
   | "ecaflip"
   | "eliotrope"
@@ -29,6 +30,7 @@ export interface ClassDef {
 }
 
 export const DOFUS_CLASSES: ClassDef[] = [
+  { id: "bellaphone", fr: "Bellaphone", en: "Bellaphone", abbr: "BE", badgeClass: "bg-cyan-700/15 text-cyan-700 dark:text-cyan-300 border-cyan-700/30" },
   { id: "cra", fr: "Crâ", en: "Cra", abbr: "CR", badgeClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30" },
   { id: "ecaflip", fr: "Ecaflip", en: "Ecaflip", abbr: "EC", badgeClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30" },
   { id: "eliotrope", fr: "Eliotrope", en: "Eliotrope", abbr: "EL", badgeClass: "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-500/30" },
@@ -127,6 +129,7 @@ export type SlotKey =
   | "cloak"
   | "belt"
   | "boots"
+  | "mountPet"
   | "dofus1"
   | "dofus2"
   | "dofus3"
@@ -138,7 +141,7 @@ export interface SlotDef {
   key: SlotKey;
   en: string;
   fr: string;
-  group: "gear" | "dofus";
+  group: "gear" | "mountPet" | "dofus";
 }
 
 export const SLOT_DEFS: SlotDef[] = [
@@ -151,6 +154,7 @@ export const SLOT_DEFS: SlotDef[] = [
   { key: "cloak", en: "Cloak", fr: "Cape", group: "gear" },
   { key: "belt", en: "Belt", fr: "Ceinture", group: "gear" },
   { key: "boots", en: "Boots", fr: "Bottes", group: "gear" },
+  { key: "mountPet", en: "Pet / Mount", fr: "Familier / Monture", group: "mountPet" },
   { key: "dofus1", en: "Dofus / Trophy 1", fr: "Dofus / Trophée 1", group: "dofus" },
   { key: "dofus2", en: "Dofus / Trophy 2", fr: "Dofus / Trophée 2", group: "dofus" },
   { key: "dofus3", en: "Dofus / Trophy 3", fr: "Dofus / Trophée 3", group: "dofus" },
@@ -158,6 +162,10 @@ export const SLOT_DEFS: SlotDef[] = [
   { key: "dofus5", en: "Dofus / Trophy 5", fr: "Dofus / Trophée 5", group: "dofus" },
   { key: "dofus6", en: "Dofus / Trophy 6", fr: "Dofus / Trophée 6", group: "dofus" },
 ];
+
+export const SLOT_BY_KEY: Record<SlotKey, SlotDef> = Object.fromEntries(
+  SLOT_DEFS.map((s) => [s.key, s])
+) as Record<SlotKey, SlotDef>;
 
 export function normalizeText(raw: string): string {
   return raw
@@ -168,6 +176,83 @@ export function normalizeText(raw: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
+}
+
+const SLOT_TYPE_KEYWORDS: Record<SlotKey, string[]> = {
+  amulet: ["amulette", "amulet"],
+  ring1: ["anneau", "ring"],
+  ring2: ["anneau", "ring"],
+  shield: ["bouclier", "shield"],
+  weapon: [
+    "arc",
+    "bow",
+    "baguette",
+    "wand",
+    "baton",
+    "staff",
+    "dague",
+    "dagger",
+    "epee",
+    "sword",
+    "faux",
+    "scythe",
+    "hache",
+    "axe",
+    "lance",
+    "marteau",
+    "hammer",
+    "pelle",
+    "shovel",
+    "pioche",
+    "pickaxe",
+    "arme",
+    "weapon",
+    "outil",
+    "tool",
+  ],
+  hat: ["chapeau", "coiffe", "hat"],
+  cloak: ["cape", "cloak", "sac a dos", "backpack"],
+  belt: ["ceinture", "belt"],
+  boots: ["botte", "bottes", "boot", "boots"],
+  mountPet: [
+    "familier",
+    "pet",
+    "montilier",
+    "petsmount",
+    "monture",
+    "mount",
+    "dragodinde",
+    "dragoturkey",
+    "muldo",
+    "volkorne",
+    "seemyool",
+    "rhineetle",
+  ],
+  dofus1: ["dofus", "trophee", "trophy", "prysmaradite"],
+  dofus2: ["dofus", "trophee", "trophy", "prysmaradite"],
+  dofus3: ["dofus", "trophee", "trophy", "prysmaradite"],
+  dofus4: ["dofus", "trophee", "trophy", "prysmaradite"],
+  dofus5: ["dofus", "trophee", "trophy", "prysmaradite"],
+  dofus6: ["dofus", "trophee", "trophy", "prysmaradite"],
+};
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^\${}()|[\]\\]/g, "\\\$&");
+}
+
+export function matchesSlotType(
+  slotKey: SlotKey,
+  typeName: string | undefined,
+  fromMountsEndpoint = false
+): boolean {
+  if (fromMountsEndpoint) return slotKey === "mountPet";
+  if (!typeName) return false;
+  const norm = normalizeText(typeName);
+  const keywords = SLOT_TYPE_KEYWORDS[slotKey];
+  return keywords.some((kw) => {
+    const re = new RegExp(`(^|[^a-z0-9])${escapeRegExp(kw)}s?([^a-z0-9]|$)`);
+    return re.test(norm);
+  });
 }
 
 export function normalizeClassId(raw: string | undefined | null): ClassId {

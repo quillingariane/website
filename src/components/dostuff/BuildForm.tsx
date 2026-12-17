@@ -10,7 +10,7 @@ import {
   SLOT_DEFS,
   SlotKey,
 } from "@/lib/dostuff/constants";
-import type { SlotItem, BuildRecord } from "@/lib/dostuff/types";
+import type { BuildRecord, SlotItem } from "@/lib/dostuff/types";
 import { ElementMultiSelect } from "./Badges";
 import { useDoStuff } from "./DoStuffContext";
 import ItemAutocomplete from "./ItemAutocomplete";
@@ -25,7 +25,7 @@ export default function BuildForm({
   defaultClassId?: ClassId;
   defaultElements?: ElementKey[];
   defaultLevel?: number;
-  defaultLinkTarget?: string; // `${teamId}::${memberId}`
+  defaultLinkTarget?: string;
   onCreated?: (build: BuildRecord) => void;
 }) {
   const { lang, t, profile, upsertBuild, linkBuildToMember, setStatusMsg } =
@@ -41,6 +41,7 @@ export default function BuildForm({
   const [slots, setSlots] = useState<Partial<Record<SlotKey, SlotItem>>>({});
 
   const gearSlots = SLOT_DEFS.filter((s) => s.group === "gear");
+  const mountPetSlots = SLOT_DEFS.filter((s) => s.group === "mountPet");
   const dofusSlots = SLOT_DEFS.filter((s) => s.group === "dofus");
 
   const handleSubmit = async () => {
@@ -117,6 +118,7 @@ export default function BuildForm({
         )}
 
         <ItemAutocomplete
+          slotFilter={slot.key}
           placeholder={lang === "fr" ? slot.fr : slot.en}
           onSelect={(item) => setSlots((prev) => ({ ...prev, [slot.key]: item }))}
         />
@@ -202,6 +204,15 @@ export default function BuildForm({
         </h3>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {gearSlots.map(renderSlotRow)}
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {t.catalogue.mountPetSlots} (1)
+        </h3>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {mountPetSlots.map(renderSlotRow)}
         </div>
       </div>
 

@@ -8,6 +8,8 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Minus,
+  Pencil,
   Plus,
   Trash2,
   X,
@@ -16,14 +18,18 @@ import {
   BUILD_MODES,
   ClassId,
   DOFUS_CLASSES,
+  ElementKey,
   SLOT_DEFS,
   SlotKey,
 } from "@/lib/dostuff/constants";
 import {
   countItemsInBuild,
   evaluateBuildItemStatus,
+  getBankStatusClasses,
+  getBuildSlotCounts,
+  getBuildTeamConflict,
 } from "@/lib/dostuff/logic";
-import type { SlotItem, BuildRecord } from "@/lib/dostuff/types";
+import type { BuildRecord, SlotItem } from "@/lib/dostuff/types";
 import {
   ClassBadge,
   ElementBadge,
@@ -56,6 +62,21 @@ export default function BuildPage() {
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingHeader, setEditingHeader] = useState(false);
+  const [draft, setDraft] = useState<{
+    title: string;
+    classId: ClassId;
+    level: number;
+    mode: string;
+    elements: ElementKey[];
+    sourceUrl: string;
+  }>({
+    title: "",
+    classId: "iop",
+    level: 110,
+    mode: "PvM",
+    elements: [],
+    sourceUrl: "",
+  });
 
   const build = buildById.get(buildId);
 
@@ -79,9 +100,41 @@ export default function BuildPage() {
     );
   }
 
-  const isActiveTeamBuild = analysis.activeBuildIds.has(build.id);
+  const isCountedTeamBuild = analysis.countedBuildIds.has(build.id);
   const owners = getBuildOwners(build.id);
   const itemCounts = countItemsInBuild(build);
+  const slotCounts = getBuildSlotCounts(build);
+
+  const openEditHeader = () => {
+    setDraft({
+      title: build.title,
+      classId: build.classId,
+      level: build.level,
+      mode: build.mode,
+      elements: [...build.elements],
+      sourceUrl: build.sourceUrl ?? "",
+    });
+    setEditingHeader(true);
+  };
+
+  const saveEditHeader = async () => {
+    if (!draft.title.trim()) {
+      setStatusMsg(t.common.titleRequired);
+      return;
+    }
+    await upsertBuild({
+      ...build,
+      title: draft.title.trim(),
+      classId: draft.classId,
+      className: draft.classId,
+      level: Math.min(200, Math.max(1, Number(draft.level) || 1)),
+      mode: draft.mode,
+      elements: draft.elements,
+      sourceUrl: draft.sourceUrl.trim() || undefined,
+    });
+    setEditingHeader(false);
+    setStatusMsg(t.common.saved);
+  };
 
   const copyText = (text: string, key: string) => {
     void navigator.clipboard.writeText(text);
@@ -91,7 +144,7 @@ export default function BuildPage() {
 
   const missingNames = Array.from(itemCounts.values())
     .filter(({ item, count }) => {
-      const st = evaluateBuildItemStatus(item, count, isActiveTeamBuild, analysis);
+      const st = evaluateBuildItemStatus(item, count, isCountedTeamBuild, analysis);
       return st.status === "missing";
     })
     .map(({ item }) => item.name);
@@ -117,8 +170,8 @@ export default function BuildPage() {
   };
 
   const gearSlots = SLOT_DEFS.filter((s) => s.group === "gear");
+  const mountPetSlots = SLOT_DEFS.filter((s) => s.group === "mountPet");
   const dofusSlots = SLOT_DEFS.filter((s) => s.group === "dofus");
-  const filledCount = Object.values(build.slots).filter(Boolean).length;
 
   const renderSlot = (slot: (typeof SLOT_DEFS)[number]) => {
     const item = build.slots[slot.key];
@@ -126,7 +179,7 @@ export default function BuildPage() {
       ? itemCounts.get(analysis.getBankKeyForItem(item))?.count ?? 1
       : 0;
     const status = item
-      ? evaluateBuildItemStatus(item, countNeeded, isActiveTeamBuild, analysis)
+      ? evaluateBuildItemStatus(item, countNeeded, isCountedTeamBuild, analysis)
       : null;
 
     return (
@@ -179,29 +232,26 @@ export default function BuildPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <span
-                    className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                      status.status === "free" || status.status === "owned-active"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : status.status === "in-use"
-                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                        : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
-                    }`}
+                    className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full ${getBankStatusClasses(
+                      status.status
+                    )}`}
                   >
                     {status.status === "free"
                       ? `${t.build.statusFree} (${status.free}/${status.owned})`
-                      : status.status === "owned-active"
-                      ? `${t.build.statusOwnedActive} (${status.owned}/${status.usedByTeams})`
-                      : status.status === "in-use"
-                      ? `${t.build.statusInUse} (${status.usedByTeams}/${status.owned})`
+                      : status.status === "partial-free"
+                      ? `${t.build.statusPartialFree} (${status.usedByTeams}/${status.owned} · ${status.free} ${t.bank.freeLabel})`
+                      : status.status === "all-in-use"
+                      ? `${t.build.statusAllInUse} (${status.usedByTeams}/${status.owned})`
                       : `${t.build.statusMissing} (${status.owned} ${t.bank.ownedLabel})`}
                   </span>
-                  {status.status === "in-use" && status.owners.length > 0 && (
-                    <div className="text-[11px] text-muted-foreground">
-                      {status.owners
-                        .map((o) => `${o.teamName} / ${o.memberName}`)
-                        .join(", ")}
-                    </div>
-                  )}
+                  {(status.status === "all-in-use" || status.status === "partial-free") &&
+                    status.owners.length > 0 && (
+                      <div className="text-[11px] text-muted-foreground">
+                        {status.owners
+                          .map((o) => `${o.teamName} / ${o.memberName}`)
+                          .join(", ")}
+                      </div>
+                    )}
                 </div>
 
                 {status.status === "missing" && (
@@ -222,6 +272,7 @@ export default function BuildPage() {
         )}
 
         <ItemAutocomplete
+          slotFilter={slot.key}
           placeholder={t.build.addSlotPlaceholder}
           onSelect={(selected) => void updateSlot(slot.key, selected)}
         />
@@ -285,9 +336,25 @@ export default function BuildPage() {
               {build.elements.map((el) => (
                 <ElementBadge key={el} element={el} lang={lang} />
               ))}
-              <span className="text-xs text-muted-foreground">
-                {filledCount}/15 {t.build.itemsCount}
+
+              {/* Split slot counters */}
+              <span className="text-xs px-2 py-0.5 rounded-lg bg-muted font-medium">
+                {t.build.gearCounter} {slotCounts.gearFilled}/{slotCounts.gearTotal}
               </span>
+              <span className="text-xs px-2 py-0.5 rounded-lg bg-muted font-medium">
+                {t.build.dofusCounter} {slotCounts.dofusFilled}/{slotCounts.dofusTotal}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg font-medium ${
+                  slotCounts.hasMountPet
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                    : "bg-muted text-muted-foreground"
+                }`}
+              >
+                {t.build.mountPetLabel}
+                {slotCounts.hasMountPet ? <Check size={13} /> : <Minus size={13} />}
+              </span>
+
               {build.sourceUrl && (
                 <a
                   href={build.sourceUrl}
@@ -300,37 +367,36 @@ export default function BuildPage() {
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              {isActiveTeamBuild ? t.build.activeSummary : t.build.standaloneSummary}
+              {isCountedTeamBuild ? t.build.activeSummary : t.build.standaloneSummary}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setEditingHeader((v) => !v)}
-            className="px-3 py-1.5 rounded-xl border border-border hover:bg-muted text-xs font-medium"
-          >
-            {t.common.edit}
-          </button>
+          {!editingHeader && (
+            <button
+              type="button"
+              onClick={openEditHeader}
+              className="px-3 py-1.5 rounded-xl border border-border hover:bg-muted text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Pencil size={13} /> {t.common.edit}
+            </button>
+          )}
         </div>
 
         {editingHeader && (
-          <div className="pt-4 border-t border-border space-y-3">
+          <div className="p-4 rounded-xl border border-border bg-background space-y-3">
             <div className="grid sm:grid-cols-4 gap-2.5">
               <input
-                value={build.title}
-                onChange={(e) => void upsertBuild({ ...build, title: e.target.value })}
-                className="sm:col-span-2 px-3 py-2 rounded-xl border border-border bg-background text-sm"
+                value={draft.title}
+                onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
+                placeholder={t.common.title}
+                className="sm:col-span-2 px-3 py-2 rounded-xl border border-border bg-card text-sm"
               />
               <select
-                value={build.classId}
+                value={draft.classId}
                 onChange={(e) =>
-                  void upsertBuild({
-                    ...build,
-                    classId: e.target.value as ClassId,
-                    className: e.target.value,
-                  })
+                  setDraft((d) => ({ ...d, classId: e.target.value as ClassId }))
                 }
-                className="px-3 py-2 rounded-xl border border-border bg-background text-sm"
+                className="px-3 py-2 rounded-xl border border-border bg-card text-sm"
               >
                 {DOFUS_CLASSES.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -343,19 +409,16 @@ export default function BuildPage() {
                   type="number"
                   min={1}
                   max={200}
-                  value={build.level}
+                  value={draft.level}
                   onChange={(e) =>
-                    void upsertBuild({
-                      ...build,
-                      level: Math.min(200, Math.max(1, Number(e.target.value) || 1)),
-                    })
+                    setDraft((d) => ({ ...d, level: Number(e.target.value) }))
                   }
-                  className="w-20 px-3 py-2 rounded-xl border border-border bg-background text-sm"
+                  className="w-20 px-3 py-2 rounded-xl border border-border bg-card text-sm"
                 />
                 <select
-                  value={build.mode}
-                  onChange={(e) => void upsertBuild({ ...build, mode: e.target.value })}
-                  className="flex-1 px-2 py-2 rounded-xl border border-border bg-background text-sm"
+                  value={draft.mode}
+                  onChange={(e) => setDraft((d) => ({ ...d, mode: e.target.value }))}
+                  className="flex-1 px-2 py-2 rounded-xl border border-border bg-card text-sm"
                 >
                   {BUILD_MODES.map((m) => (
                     <option key={m} value={m}>
@@ -365,11 +428,37 @@ export default function BuildPage() {
                 </select>
               </div>
             </div>
-            <ElementMultiSelect
-              value={build.elements}
-              onChange={(els) => void upsertBuild({ ...build, elements: els })}
-              lang={lang}
-            />
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <ElementMultiSelect
+                value={draft.elements}
+                onChange={(els) => setDraft((d) => ({ ...d, elements: els }))}
+                lang={lang}
+              />
+              <input
+                value={draft.sourceUrl}
+                onChange={(e) => setDraft((d) => ({ ...d, sourceUrl: e.target.value }))}
+                placeholder={`https://d-bk.net/... (${t.common.optional})`}
+                className="sm:ml-auto sm:w-72 px-3 py-1.5 rounded-xl border border-border bg-card text-xs"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void saveEditHeader()}
+                className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90"
+              >
+                {t.common.save}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingHeader(false)}
+                className="px-4 py-1.5 rounded-lg border border-border hover:bg-muted text-xs"
+              >
+                {t.common.cancel}
+              </button>
+            </div>
           </div>
         )}
 
@@ -413,11 +502,30 @@ export default function BuildPage() {
               <option value="">+ {t.catalogue.linkToChar}...</option>
               {profile.teams.map((team) => (
                 <optgroup key={team.id} label={team.name}>
-                  {team.members.map((m) => (
-                    <option key={m.id} value={`${team.id}::${m.id}`}>
-                      {m.name}
-                    </option>
-                  ))}
+                  {team.members.map((m) => {
+                    const selfLinked = m.buildIds.includes(build.id);
+                    const conflict = getBuildTeamConflict(
+                      build.id,
+                      team.id,
+                      profile,
+                      m.id
+                    );
+                    const blocked = selfLinked || !!conflict;
+                    return (
+                      <option
+                        key={m.id}
+                        value={`${team.id}::${m.id}`}
+                        disabled={blocked}
+                      >
+                        {m.name}
+                        {conflict
+                          ? ` (${t.catalogue.takenInTeam}: ${conflict.name})`
+                          : selfLinked
+                          ? " (✓)"
+                          : ""}
+                      </option>
+                    );
+                  })}
                 </optgroup>
               ))}
             </select>
@@ -430,6 +538,14 @@ export default function BuildPage() {
         <h2 className="font-bold text-lg">{t.catalogue.gearSlots} (9)</h2>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {gearSlots.map(renderSlot)}
+        </div>
+      </section>
+
+      {/* Pet / Mount slot */}
+      <section className="p-5 rounded-2xl border border-border bg-card space-y-4">
+        <h2 className="font-bold text-lg">{t.catalogue.mountPetSlots} (1)</h2>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {mountPetSlots.map(renderSlot)}
         </div>
       </section>
 
